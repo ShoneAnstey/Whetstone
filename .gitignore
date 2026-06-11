@@ -20,3 +20,6 @@ env.local
 
 # Private internal documentation — not for the public repo
 /docs/
+
+# Windows download/drag-drop metadata
+*Zone.Identifier
