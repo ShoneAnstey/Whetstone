@@ -63,7 +63,7 @@ thumbnail.
 | R / Shift+R / H / V | Rotate cw / ccw, flip horizontal / vertical |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
 | Ctrl+S / Ctrl+Shift+S / Ctrl+E | Save edited copy / Save As / Export |
-| Ctrl+C / Ctrl+V | Copy image / paste onto image |
+| Ctrl+C / Ctrl+V | Copy image / paste as new image (Ctrl+Shift+V pastes onto the current one) |
 | Ctrl+K | Command palette |
 
 ## Architecture
