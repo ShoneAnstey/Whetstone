@@ -7,8 +7,8 @@ model. Handlers in the UI call ``apply``/``undo``/``redo``/``save``; nothing
 else mutates pixels.
 
 Save is non-destructive: it writes ``<name>.edited.png`` next to the original.
-The original file is only touched by an explicit ``overwrite_original``
-command (not implemented yet).
+The original file is only touched by ``overwrite_original``, which the UI
+gates behind an explicit confirmation.
 """
 
 from __future__ import annotations
@@ -66,6 +66,7 @@ class ImageDocument:
         self._image = image
         self.ops: list[dict[str, Any]] = []
         self._redo: list[dict[str, Any]] = []
+        self._saved_at = 0
 
     @classmethod
     def from_image(cls, image: Image.Image) -> "ImageDocument":
@@ -76,6 +77,7 @@ class ImageDocument:
         doc._image = image
         doc.ops = []
         doc._redo = []
+        doc._saved_at = -1  # never saved: even the unedited paste is unsaved work
         return doc
 
     @property
@@ -84,7 +86,11 @@ class ImageDocument:
 
     @property
     def dirty(self) -> bool:
-        return bool(self.ops)
+        """True when there is work that has not been written to disk."""
+        return len(self.ops) != self._saved_at
+
+    def mark_saved(self) -> None:
+        self._saved_at = len(self.ops)
 
     @property
     def untitled(self) -> bool:
@@ -120,6 +126,7 @@ class ImageDocument:
         if self.untitled:
             raise CommandError("untitled image: use Save As to pick a location")
         self._image.save(self.edited_path, format="PNG")
+        self.mark_saved()
         return self.edited_path
 
     def overwrite_original(self) -> str:
@@ -135,6 +142,7 @@ class ImageDocument:
         self._original = self._image
         self.ops.clear()
         self._redo.clear()
+        self._saved_at = 0
         return self.path
 
     def _replay(self) -> Image.Image:

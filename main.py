@@ -2,18 +2,27 @@
 
 Entry point: creates the Qt application and shows the main window, optionally
 opening an image passed on the command line.
+
+Single-instance behavior: a QLocalServer socket named per-user. A second
+launch connects, hands its file path to the running process (which raises its
+window and opens the image), and exits — so every open after the first is
+effectively instant.
 """
 
 from __future__ import annotations
 
+import getpass
 import os
 import sys
 
 from PySide6.QtGui import QIcon
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication
 
 from version import __version__, version_line
 from viewer import MainWindow
+
+SOCKET_NAME = f"whetstone-{getpass.getuser()}"
 
 
 def _icon_path() -> str:
@@ -30,6 +39,48 @@ def _icon_path() -> str:
     return ""
 
 
+def _cli_image_path() -> str:
+    for arg in sys.argv[1:]:
+        if not arg.startswith("-"):
+            return os.path.abspath(arg)
+    return ""
+
+
+def _hand_off_to_running_instance() -> bool:
+    """True if an existing instance accepted this launch's file path."""
+    socket = QLocalSocket()
+    socket.connectToServer(SOCKET_NAME)
+    if not socket.waitForConnected(150):
+        return False
+    socket.write((_cli_image_path() + "\n").encode())
+    socket.flush()
+    socket.waitForBytesWritten(500)
+    socket.disconnectFromServer()
+    return True
+
+
+def _serve_single_instance(window: MainWindow) -> QLocalServer:
+    QLocalServer.removeServer(SOCKET_NAME)  # clear a stale socket from a crash
+    server = QLocalServer()
+    server.listen(SOCKET_NAME)
+
+    def handle_connection() -> None:
+        connection = server.nextPendingConnection()
+
+        def read() -> None:
+            path = bytes(connection.readAll()).decode().strip()
+            if path:
+                window.open_image(path)
+            window.show()
+            window.raise_()
+            window.activateWindow()
+
+        connection.readyRead.connect(read)
+
+    server.newConnection.connect(handle_connection)
+    return server
+
+
 def main() -> int:
     if "--version" in sys.argv[1:] or "-V" in sys.argv[1:]:
         print(version_line())
@@ -41,15 +92,18 @@ def main() -> int:
     app.setApplicationVersion(__version__)
     app.setOrganizationName("XPC")
 
+    if _hand_off_to_running_instance():
+        return 0
+
     icon = _icon_path()
     if icon:
         app.setWindowIcon(QIcon(icon))
 
     window = MainWindow()
-    for arg in sys.argv[1:]:
-        if not arg.startswith("-"):
-            window.open_image(arg)
-            break
+    server = _serve_single_instance(window)  # noqa: F841 — keep the server alive
+    path = _cli_image_path()
+    if path:
+        window.open_image(path)
     window.show()
     return app.exec()
 
