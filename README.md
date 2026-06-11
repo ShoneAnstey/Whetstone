@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="packaging/icon.png" width="128" alt="Whetstone logo" />
+  <img src="packaging/icon.png" width="128" alt="Whetstone logo — a whetstone sharpening a pixel" />
 </p>
 
 # Whetstone
@@ -11,38 +11,72 @@ launching a creative suite. The sharpening-stone companion to
 workflows, not a creator tool.
 
 Built for screenshots, website assets, documentation images, logos, and
-receipts. Local-first: nothing leaves the machine unless you explicitly invoke
-a clearly-labeled cloud/AI feature.
+receipts. Local-first: nothing leaves the machine.
 
-## Status
+## Download
 
-Early scaffold. The command schema (the project's backbone) and a minimal
-viewer exist; Phase 1 editing is in progress.
+| Platform | Download |
+|----------|----------|
+| **Windows installer** (Desktop + Start Menu shortcuts, file associations) | [Whetstone-Setup.exe](https://github.com/ShoneAnstey/Whetstone/releases/latest/download/Whetstone-Setup.exe) |
+| **Windows portable** (no install, just run) | [Whetstone.exe](https://github.com/ShoneAnstey/Whetstone/releases/latest/download/Whetstone.exe) |
+| **Linux** (portable AppImage) | [Whetstone-x86_64.AppImage](https://github.com/ShoneAnstey/Whetstone/releases/latest/download/Whetstone-x86_64.AppImage) |
 
-## Architecture decisions
+## Features
 
-- **PySide6 + Pillow**, reusing Inkstone's stack and packaging pipeline
-  (Windows installer/portable exe + Linux AppImage). This deliberately
-  replaces the original spec's Tauri/Rust plan: Qt has none of WebKitGTK's
-  clipboard/drag-drop flakiness on Linux, and solid beats fast.
-- **Launch speed strategy**: single-instance (second opens route to the
-  running process) plus an optional "keep running in system tray" setting,
-  so only the first open of the day pays the cold start. On Ubuntu GNOME the
-  tray icon needs the AppIndicator extension; without it the app stays
-  resident without an icon.
+**Viewer** — opens PNG, JPG, WebP, GIF, BMP (SVG view-only); arrow-key
+navigation through the folder; zoom/fit/actual size; fullscreen; light, dark,
+or checkerboard background; info panel with file stats and EXIF; drag & drop
+to open; single-instance (a second launch reuses the running window).
+
+**Quick editor** — crop, rotate, flip, resize image, resize canvas; annotate
+with rectangles, arrows, text, highlights, and freehand drawing; blur,
+black-out, or pixelate regions (receipts, secrets, faces); paste from the
+clipboard (as a new image or onto the current one); copy the edited image or
+the file path out.
+
+**Everything is undoable** — edits are a replayable operation log, not pixel
+snapshots. Undo/redo all the way back to the original.
+
+**Non-destructive by default** — Save writes `name.edited.png` next to the
+original. The original file is only touched by an explicit, confirmed
+"Overwrite original".
+
+**Export for the web** — PNG/JPG/WebP with a quality slider and
+"compress under X KB"; one-click asset presets: favicon set (16/32/48 +
+.ico), Apple touch icon, app icon 512, OG image 1200x630, square profile,
+thumbnail.
+
+**Command palette** — Ctrl+K, type what you want, Enter.
+
+## Keyboard shortcuts
+
+| Key | Action |
+|-----|--------|
+| ←/→ | Previous / next image in folder |
+| Ctrl+wheel, Ctrl+± | Zoom |
+| Ctrl+0 / Ctrl+1 | Fit to window / actual size |
+| C | Crop (drag a region) |
+| 1–8 | Tools: rect, arrow, text, highlight, draw, blur, redact, pixelate |
+| Esc | Back to pan |
+| O | Compare with original |
+| I | Info panel |
+| R / Shift+R / H / V | Rotate cw / ccw, flip horizontal / vertical |
+| Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
+| Ctrl+S / Ctrl+Shift+S / Ctrl+E | Save edited copy / Save As / Export |
+| Ctrl+C / Ctrl+V | Copy image / paste onto image |
+| Ctrl+K | Command palette |
+
+## Architecture
+
+- **PySide6 + Pillow**, sharing Inkstone's stack and packaging pipeline.
 - **One command API for everything** ([schema/commands.schema.json](schema/commands.schema.json)):
-  UI buttons, the command palette, the AI command box, and a future MCP server
-  all emit the same JSON commands, dispatched by [commands.py](commands.py).
-  The AI layer translates natural language into schema-valid commands, shows a
-  preview, and never touches pixels directly.
-- **Non-destructive by default**: Save writes `name.edited.png` alongside the
-  original; overwriting requires an explicit confirmed action. Undo/redo is a
-  replayable operation log, not pixel snapshots.
-- **Annotations are vector overlay objects** (Qt graphics items, as in
-  Inkstone) and are rasterized only on save/export/copy.
-
-The full original product spec lives in `docs/` (kept out of the public repo,
-as with Inkstone); deviations from it are listed above.
+  menus, toolbar, palette, and a future AI command box all emit the same
+  JSON commands, validated and dispatched by [commands.py](commands.py).
+  Phase 2 adds natural-language → command translation (preview before apply,
+  local-first, bring your own API key) on top of this same API.
+- **Operation-log undo** in [document.py](document.py): undo replays the
+  log from the original pixels.
+- The original product spec lives in `docs/` (kept out of the public repo).
 
 ## Running from source
 
@@ -51,30 +85,14 @@ pip install -r requirements.txt
 python main.py [image]
 ```
 
-Tests:
-
-```bash
-pip install -r requirements-dev.txt
-pytest tests/
-```
+Tests: `pip install -r requirements-dev.txt && pytest tests/`
 
 ## Roadmap
 
-- **Phase 1 — viewer + quick editor**: fast open of PNG/JPG/WebP/GIF/BMP (SVG
-  view-only), folder navigation, zoom/fit/fullscreen, metadata panel, crop /
-  resize / rotate / flip, annotations (rect, arrow, text, highlight,
-  freehand), blur/redact regions, clipboard paste/copy, file ops, undo/redo,
-  export with "compress under X KB", single-instance, file associations,
-  original-vs-edited compare.
-- **Phase 2 — palette + AI + web assets**: command palette, AI command box
-  (Anthropic/OpenAI/OpenAI-compatible endpoints incl. local Ollama; keys in
-  the OS keychain), web export presets (favicon set, Apple touch, app icon,
-  OG image), batch resize/convert/compress.
-- **Phase 3 — gallery / local index**: watched folders, SQLite index, search,
-  duplicate detection (perceptual hash), local OCR (Tesseract), tags,
-  website-asset folder audits.
-- **Phase 4 — optional**: Google Photos import/export, background removal
-  (explicit cloud or optional local model), AVIF export, multi-tab extras.
+- **Phase 2**: AI command box (Anthropic/OpenAI/local endpoints, keys in the
+  OS keychain), batch resize/convert/compress, oversized-image warnings.
+- **Phase 3**: watched-folder gallery with SQLite index, search, duplicate
+  detection, local OCR, website asset audits.
 
 ## Non-goals
 

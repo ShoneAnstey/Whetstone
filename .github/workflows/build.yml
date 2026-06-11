@@ -1,0 +1,110 @@
+name: Build binaries
+
+# Builds the portable Windows .exe, a Windows installer, and the Linux AppImage.
+# Trigger manually from the Actions tab, or on a version tag (v*).
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt -r requirements-dev.txt
+      - name: Run tests
+        run: python -m pytest tests/ -q
+      - name: Lint
+        run: |
+          ruff check .
+          ruff format --check .
+
+  windows:
+    needs: tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+      - name: Stamp build metadata
+        id: stamp
+        run: python packaging/stamp_build.py
+      - name: Build .exe
+        run: python -m PyInstaller --noconfirm packaging/whetstone.spec
+      - name: Build installer (Inno Setup)
+        run: iscc /DMyAppVersion=${{ steps.stamp.outputs.version }} packaging\whetstone_installer.iss
+      - name: Upload portable .exe
+        uses: actions/upload-artifact@v5
+        with:
+          name: Whetstone-windows-portable
+          path: "dist/Whetstone.exe"
+      - name: Upload installer
+        uses: actions/upload-artifact@v5
+        with:
+          name: Whetstone-windows-installer
+          path: "dist/Whetstone-Setup.exe"
+
+  linux:
+    needs: tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install system + Python deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfuse2 libegl1 libxcb-cursor0
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -r requirements.txt
+      - name: Stamp build metadata
+        run: .venv/bin/python packaging/stamp_build.py
+      - name: Build AppImage
+        run: bash packaging/build_appimage.sh
+      - name: Upload artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: Whetstone-linux
+          path: dist/Whetstone-x86_64.AppImage
+
+  release:
+    # Publish a GitHub Release with the binaries when a version tag is pushed.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v6
+        with:
+          path: artifacts
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" \
+            --repo "${{ github.repository }}" \
+            --title "Whetstone ${{ github.ref_name }}" \
+            --generate-notes \
+            "artifacts/Whetstone-windows-installer/Whetstone-Setup.exe" \
+            "artifacts/Whetstone-windows-portable/Whetstone.exe" \
+            "artifacts/Whetstone-linux/Whetstone-x86_64.AppImage"

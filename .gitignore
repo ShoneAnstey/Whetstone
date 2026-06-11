@@ -23,3 +23,6 @@ env.local
 
 # Windows download/drag-drop metadata
 *Zone.Identifier
+
+# Local build venv
+/.venv/
