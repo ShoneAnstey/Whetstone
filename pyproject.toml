@@ -1,0 +1,34 @@
+# ==============================================================================
+# Whetstone — project + security-gate tool config.
+#
+# Tool sections (ruff, mypy, bandit) follow the same conventions as Inkstone
+# (../pdf/pyproject.toml) so the same gate tooling works across XPC projects:
+#   pip install ruff mypy mypy-baseline bandit semgrep pip-audit detect-secrets
+# ==============================================================================
+
+[tool.ruff]
+line-length = 120
+exclude = [".venv", "__pycache__", "build", "dist", "packaging"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "C", "B"]
+# E501: line length handled by formatter
+# B008: function call in argument defaults (common with Qt)
+# C901: function-too-complex
+ignore = ["E501", "B008", "C901"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+explicit_package_bases = true
+exclude = [".venv", "build", "dist", "packaging"]
+
+[tool.bandit]
+exclude_dirs = [".venv", "build", "dist", "packaging"]
+
+[tool.bandit.assert_used]
+skips = ["*_test.py", "test_*.py"]

@@ -1,0 +1,519 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ShoneAnstey/Whetstone/schema/commands.schema.json",
+  "title": "Whetstone command API",
+  "description": "Every deterministic operation in Whetstone. UI buttons, the command palette, the AI command box, and (later) the MCP server all emit documents matching this schema. Pixel coordinates are integers in image space with origin at the top-left. Colors are #RRGGBB or #RRGGBBAA hex strings.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "commands": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/command"
+      }
+    }
+  },
+  "required": ["schema_version", "commands"],
+  "additionalProperties": false,
+  "$defs": {
+    "point": {
+      "type": "object",
+      "properties": {
+        "x": { "type": "integer" },
+        "y": { "type": "integer" }
+      },
+      "required": ["x", "y"],
+      "additionalProperties": false
+    },
+    "rect": {
+      "description": "Axis-aligned rectangle in image pixels; x/y may be negative for annotations that overhang the canvas.",
+      "type": "object",
+      "properties": {
+        "x": { "type": "integer" },
+        "y": { "type": "integer" },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 }
+      },
+      "required": ["x", "y", "width", "height"],
+      "additionalProperties": false
+    },
+    "color": {
+      "type": "string",
+      "pattern": "^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$"
+    },
+    "imageFormat": {
+      "enum": ["png", "jpeg", "webp"]
+    },
+    "quality": {
+      "description": "Encoder quality for lossy formats; ignored for PNG.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+    },
+    "anchor": {
+      "description": "Where the existing image sits after a canvas resize.",
+      "enum": ["top-left", "top", "top-right", "left", "center", "right", "bottom-left", "bottom", "bottom-right"]
+    },
+    "command": {
+      "oneOf": [
+        { "$ref": "#/$defs/open" },
+        { "$ref": "#/$defs/save" },
+        { "$ref": "#/$defs/save_as" },
+        { "$ref": "#/$defs/overwrite_original" },
+        { "$ref": "#/$defs/export" },
+        { "$ref": "#/$defs/export_preset" },
+        { "$ref": "#/$defs/batch" },
+        { "$ref": "#/$defs/crop" },
+        { "$ref": "#/$defs/resize_image" },
+        { "$ref": "#/$defs/resize_canvas" },
+        { "$ref": "#/$defs/rotate" },
+        { "$ref": "#/$defs/flip" },
+        { "$ref": "#/$defs/annotate" },
+        { "$ref": "#/$defs/blur_region" },
+        { "$ref": "#/$defs/redact_region" },
+        { "$ref": "#/$defs/paste" },
+        { "$ref": "#/$defs/copy_image" },
+        { "$ref": "#/$defs/copy_path" },
+        { "$ref": "#/$defs/rename_file" },
+        { "$ref": "#/$defs/move_file" },
+        { "$ref": "#/$defs/delete_file" },
+        { "$ref": "#/$defs/open_containing_folder" },
+        { "$ref": "#/$defs/undo" },
+        { "$ref": "#/$defs/redo" },
+        { "$ref": "#/$defs/zoom" },
+        { "$ref": "#/$defs/navigate" },
+        { "$ref": "#/$defs/fullscreen" },
+        { "$ref": "#/$defs/set_background" },
+        { "$ref": "#/$defs/compare" }
+      ]
+    },
+
+    "open": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "open" },
+        "path": { "type": "string", "minLength": 1 }
+      },
+      "required": ["op", "path"],
+      "additionalProperties": false
+    },
+    "save": {
+      "description": "Non-destructive save: writes <name>.edited.png next to the original. Never touches the original file.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "save" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "save_as": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "save_as" },
+        "path": { "type": "string", "minLength": 1 },
+        "format": { "$ref": "#/$defs/imageFormat" },
+        "quality": { "$ref": "#/$defs/quality" }
+      },
+      "required": ["op", "path"],
+      "additionalProperties": false
+    },
+    "overwrite_original": {
+      "description": "DESTRUCTIVE: replaces the original file with the edited image. The UI must require explicit confirmation; the AI layer may propose but never auto-apply this.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "overwrite_original" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "export": {
+      "description": "Encode the current image to a file. If max_kb is set, the encoder searches quality/effort settings to land under that size and fails loudly if impossible.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "export" },
+        "path": { "type": "string", "minLength": 1 },
+        "format": { "$ref": "#/$defs/imageFormat" },
+        "quality": { "$ref": "#/$defs/quality" },
+        "max_kb": { "type": "integer", "minimum": 1 },
+        "strip_metadata": { "type": "boolean", "default": true }
+      },
+      "required": ["op", "path", "format"],
+      "additionalProperties": false
+    },
+    "export_preset": {
+      "description": "Web-asset presets. 'favicon' emits 16/32/48px PNGs plus favicon.ico; others emit one file each.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "export_preset" },
+        "preset": {
+          "enum": ["favicon", "apple-touch-180", "app-icon-512", "og-1200x630", "square-profile-512", "thumbnail-320"]
+        },
+        "output_dir": { "type": "string", "minLength": 1 }
+      },
+      "required": ["op", "preset", "output_dir"],
+      "additionalProperties": false
+    },
+    "batch": {
+      "description": "Apply a pipeline of geometry/export steps to many files. Outputs go to output_dir; originals are never modified.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "batch" },
+        "inputs": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "oneOf": [
+              { "$ref": "#/$defs/resize_image" },
+              { "$ref": "#/$defs/rotate" },
+              { "$ref": "#/$defs/flip" },
+              { "$ref": "#/$defs/export" }
+            ]
+          }
+        },
+        "output_dir": { "type": "string", "minLength": 1 },
+        "suffix": {
+          "description": "Appended to each output filename stem, e.g. '-web'.",
+          "type": "string"
+        }
+      },
+      "required": ["op", "inputs", "steps", "output_dir"],
+      "additionalProperties": false
+    },
+
+    "crop": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "crop" },
+        "rect": { "$ref": "#/$defs/rect" }
+      },
+      "required": ["op", "rect"],
+      "additionalProperties": false
+    },
+    "resize_image": {
+      "description": "Resample the image. Give width, height, or scale; with keep_aspect (default) a single dimension drives the other.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "resize_image" },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "scale": { "type": "number", "exclusiveMinimum": 0 },
+        "keep_aspect": { "type": "boolean", "default": true },
+        "filter": { "enum": ["lanczos", "bicubic", "nearest"], "default": "lanczos" }
+      },
+      "required": ["op"],
+      "anyOf": [
+        { "required": ["width"] },
+        { "required": ["height"] },
+        { "required": ["scale"] }
+      ],
+      "additionalProperties": false
+    },
+    "resize_canvas": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "resize_canvas" },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "anchor": { "$ref": "#/$defs/anchor", "default": "center" },
+        "background": {
+          "description": "Fill for newly exposed canvas; 'transparent' forces an alpha channel.",
+          "oneOf": [
+            { "$ref": "#/$defs/color" },
+            { "const": "transparent" }
+          ],
+          "default": "transparent"
+        }
+      },
+      "required": ["op", "width", "height"],
+      "additionalProperties": false
+    },
+    "rotate": {
+      "description": "Positive degrees rotate clockwise. Right angles are lossless reorientations; other angles resample and fill exposed corners with background.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "rotate" },
+        "degrees": { "type": "number", "exclusiveMinimum": -360, "exclusiveMaximum": 360 },
+        "background": {
+          "oneOf": [
+            { "$ref": "#/$defs/color" },
+            { "const": "transparent" }
+          ],
+          "default": "transparent"
+        }
+      },
+      "required": ["op", "degrees"],
+      "additionalProperties": false
+    },
+    "flip": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "flip" },
+        "direction": { "enum": ["horizontal", "vertical"] }
+      },
+      "required": ["op", "direction"],
+      "additionalProperties": false
+    },
+
+    "annotate": {
+      "description": "Add a vector annotation object. Annotations live as editable overlay objects and are rasterized only on save/export/copy.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "annotate" },
+        "shape": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": { "const": "rect" },
+                "rect": { "$ref": "#/$defs/rect" },
+                "stroke_color": { "$ref": "#/$defs/color", "default": "#FF3B30" },
+                "stroke_width": { "type": "integer", "minimum": 1, "default": 3 },
+                "fill_color": { "$ref": "#/$defs/color" }
+              },
+              "required": ["kind", "rect"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": { "const": "arrow" },
+                "start": { "$ref": "#/$defs/point" },
+                "end": { "$ref": "#/$defs/point" },
+                "color": { "$ref": "#/$defs/color", "default": "#FF3B30" },
+                "width": { "type": "integer", "minimum": 1, "default": 3 }
+              },
+              "required": ["kind", "start", "end"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": { "const": "text" },
+                "position": { "$ref": "#/$defs/point" },
+                "text": { "type": "string", "minLength": 1 },
+                "font_size": { "type": "integer", "minimum": 6, "default": 18 },
+                "color": { "$ref": "#/$defs/color", "default": "#FF3B30" },
+                "background_color": { "$ref": "#/$defs/color" }
+              },
+              "required": ["kind", "position", "text"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": { "const": "highlight" },
+                "rect": { "$ref": "#/$defs/rect" },
+                "color": { "$ref": "#/$defs/color", "default": "#FFEB3B66" }
+              },
+              "required": ["kind", "rect"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": { "const": "freehand" },
+                "points": {
+                  "type": "array",
+                  "minItems": 2,
+                  "items": { "$ref": "#/$defs/point" }
+                },
+                "color": { "$ref": "#/$defs/color", "default": "#FF3B30" },
+                "width": { "type": "integer", "minimum": 1, "default": 3 }
+              },
+              "required": ["kind", "points"],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": ["op", "shape"],
+      "additionalProperties": false
+    },
+
+    "blur_region": {
+      "description": "Gaussian blur inside the rect. Raster operation; obscured content may still be recoverable — use redact_region for sensitive data.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "blur_region" },
+        "rect": { "$ref": "#/$defs/rect" },
+        "radius": { "type": "integer", "minimum": 1, "maximum": 100, "default": 12 }
+      },
+      "required": ["op", "rect"],
+      "additionalProperties": false
+    },
+    "redact_region": {
+      "description": "Irreversibly destroy content inside the rect (solid fill or coarse pixelation). The safe choice for secrets.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "redact_region" },
+        "rect": { "$ref": "#/$defs/rect" },
+        "style": { "enum": ["solid", "pixelate"], "default": "solid" },
+        "color": { "$ref": "#/$defs/color", "default": "#000000" },
+        "pixel_size": { "type": "integer", "minimum": 4, "maximum": 64, "default": 16 }
+      },
+      "required": ["op", "rect"],
+      "additionalProperties": false
+    },
+
+    "paste": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "paste" },
+        "mode": {
+          "description": "'new_image' opens clipboard contents as a new tab; 'onto_current' places it as a movable overlay object at position.",
+          "enum": ["new_image", "onto_current"],
+          "default": "new_image"
+        },
+        "position": { "$ref": "#/$defs/point" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "copy_image": {
+      "description": "Copy the current image (with annotations flattened) to the clipboard.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "copy_image" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "copy_path": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "copy_path" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+
+    "rename_file": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "rename_file" },
+        "new_name": { "type": "string", "minLength": 1 }
+      },
+      "required": ["op", "new_name"],
+      "additionalProperties": false
+    },
+    "move_file": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "move_file" },
+        "destination_dir": { "type": "string", "minLength": 1 }
+      },
+      "required": ["op", "destination_dir"],
+      "additionalProperties": false
+    },
+    "delete_file": {
+      "description": "Sends to the OS trash by default. permanent=true is DESTRUCTIVE and requires explicit user confirmation.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "delete_file" },
+        "permanent": { "type": "boolean", "default": false }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "open_containing_folder": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "open_containing_folder" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+
+    "undo": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "undo" },
+        "steps": { "type": "integer", "minimum": 1, "default": 1 }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "redo": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "redo" },
+        "steps": { "type": "integer", "minimum": 1, "default": 1 }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+
+    "zoom": {
+      "description": "View-state only; not recorded in the undo log.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "zoom" },
+        "mode": { "enum": ["in", "out", "fit", "actual"] },
+        "level": {
+          "description": "Explicit zoom factor (1.0 = 100%); overrides mode.",
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      },
+      "required": ["op"],
+      "anyOf": [
+        { "required": ["mode"] },
+        { "required": ["level"] }
+      ],
+      "additionalProperties": false
+    },
+    "navigate": {
+      "description": "Move through images in the current folder. View-state only.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "navigate" },
+        "direction": { "enum": ["next", "previous", "first", "last"] }
+      },
+      "required": ["op", "direction"],
+      "additionalProperties": false
+    },
+    "fullscreen": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "fullscreen" },
+        "enabled": {
+          "description": "Omit to toggle.",
+          "type": "boolean"
+        }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "set_background": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_background" },
+        "style": { "enum": ["light", "dark", "checkerboard"] }
+      },
+      "required": ["op", "style"],
+      "additionalProperties": false
+    },
+    "compare": {
+      "description": "Quick compare of the original file vs the edited state. View-state only.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "compare" },
+        "enabled": {
+          "description": "Omit to toggle.",
+          "type": "boolean"
+        }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,22 @@
+# PyInstaller / AppImage build outputs
+/build/
+/dist/
+/.build_venv/
+*.spec.bak
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Generated at build time by packaging/stamp_build.py
+build_info.json
+
+# Secrets — never commit
+env.local
+.env
+.env.local
+*.token
+
+# Private internal documentation — not for the public repo
+/docs/
