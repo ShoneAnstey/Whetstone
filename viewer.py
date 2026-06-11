@@ -457,19 +457,23 @@ class MainWindow(QMainWindow):
         bar.addSeparator()
 
         self._color_button = QToolButton()
-        self._color_button.setToolTip("Annotation color")
+        self._color_button.setText("Color")
+        self._color_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._color_button.setToolTip("Color used by the annotation tools")
         self._color_button.clicked.connect(self._pick_color)
         self._update_color_button()
         bar.addWidget(self._color_button)
 
+        bar.addWidget(QLabel("  Line width "))
         self._width_spin = QSpinBox(minimum=1, maximum=24, value=4)
-        self._width_spin.setToolTip("Stroke width")
-        self._width_spin.setPrefix("w ")
+        self._width_spin.setSuffix(" px")
+        self._width_spin.setToolTip("Stroke width for rectangles, arrows, and drawing")
         bar.addWidget(self._width_spin)
 
+        bar.addWidget(QLabel("  Text size "))
         self._font_spin = QSpinBox(minimum=8, maximum=96, value=24)
-        self._font_spin.setToolTip("Text size")
-        self._font_spin.setPrefix("aa ")
+        self._font_spin.setSuffix(" pt")
+        self._font_spin.setToolTip("Font size for the Text tool")
         bar.addWidget(self._font_spin)
 
     def _build_info_dock(self) -> None:
