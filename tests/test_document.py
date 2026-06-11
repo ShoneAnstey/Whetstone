@@ -129,6 +129,114 @@ def test_undo_replay_matches_fresh_application(doc: ImageDocument) -> None:
     assert doc.image.tobytes() == before
 
 
+def test_annotate_rect_draws_stroke(doc: ImageDocument) -> None:
+    doc.apply(
+        {
+            "op": "annotate",
+            "shape": {
+                "kind": "rect",
+                "rect": {"x": 10, "y": 10, "width": 40, "height": 30},
+                "stroke_color": "#00FF00",
+                "stroke_width": 2,
+            },
+        }
+    )
+    assert doc.image.getpixel((10, 10))[:3] == (0, 255, 0)
+    assert doc.image.getpixel((30, 25))[:3] == RED  # interior untouched
+
+
+def test_annotate_arrow_and_freehand_change_pixels(doc: ImageDocument) -> None:
+    before = doc.image.convert("RGBA").tobytes()
+    doc.apply({"op": "annotate", "shape": {"kind": "arrow", "start": {"x": 5, "y": 50}, "end": {"x": 90, "y": 10}}})
+    doc.apply(
+        {
+            "op": "annotate",
+            "shape": {"kind": "freehand", "points": [{"x": 5, "y": 5}, {"x": 50, "y": 30}, {"x": 90, "y": 5}]},
+        }
+    )
+    assert doc.image.tobytes() != before
+
+
+def test_annotate_text_draws_something(doc: ImageDocument) -> None:
+    before = doc.image.convert("RGBA").tobytes()
+    doc.apply(
+        {
+            "op": "annotate",
+            "shape": {
+                "kind": "text",
+                "position": {"x": 10, "y": 10},
+                "text": "fails here",
+                "background_color": "#FFFFFF",
+            },
+        }
+    )
+    assert doc.image.tobytes() != before
+
+
+def test_annotate_highlight_is_translucent(doc: ImageDocument) -> None:
+    doc.apply({"op": "annotate", "shape": {"kind": "highlight", "rect": {"x": 0, "y": 0, "width": 20, "height": 20}}})
+    r, g, b = doc.image.getpixel((5, 5))[:3]
+    assert r == 255 and 50 < g < 200 and b < 60  # red shows through the yellow wash
+
+
+def test_blur_region_localized(doc: ImageDocument) -> None:
+    doc.apply({"op": "blur_region", "rect": {"x": 0, "y": 0, "width": 20, "height": 20}, "radius": 8})
+    assert doc.image.getpixel((0, 0))[:3] != BLUE  # blue pixel smeared away
+    assert doc.image.getpixel((60, 30))[:3] == RED  # outside untouched
+
+
+def test_redact_solid(doc: ImageDocument) -> None:
+    doc.apply({"op": "redact_region", "rect": {"x": 0, "y": 0, "width": 20, "height": 20}})
+    assert doc.image.getpixel((5, 5))[:3] == (0, 0, 0)
+    assert doc.image.getpixel((30, 5))[:3] == RED
+
+
+def test_redact_pixelate_destroys_detail(doc: ImageDocument) -> None:
+    doc.apply(
+        {
+            "op": "redact_region",
+            "rect": {"x": 0, "y": 0, "width": 32, "height": 32},
+            "style": "pixelate",
+            "pixel_size": 16,
+        }
+    )
+    # The lone blue pixel is averaged into a 16px cell — no longer pure blue.
+    assert doc.image.getpixel((0, 0))[:3] != BLUE
+
+
+def test_paste_onto_current_embedded(doc: ImageDocument) -> None:
+    import base64
+    import io
+
+    from PIL import Image as PILImage
+
+    stamp = PILImage.new("RGBA", (10, 10), (0, 255, 0, 255))
+    buffer = io.BytesIO()
+    stamp.save(buffer, format="PNG")
+    data = base64.b64encode(buffer.getvalue()).decode()
+    doc.apply({"op": "paste", "mode": "onto_current", "position": {"x": 20, "y": 20}, "data": data})
+    assert doc.image.getpixel((25, 25))[:3] == (0, 255, 0)
+    doc.undo()
+    assert doc.image.getpixel((25, 25))[:3] == RED  # replay restores the embedded paste... and undo removes it
+
+
+def test_untitled_document_save_requires_path() -> None:
+    from PIL import Image as PILImage
+
+    doc = ImageDocument.from_image(PILImage.new("RGB", (8, 8), RED))
+    assert doc.untitled
+    with pytest.raises(CommandError):
+        doc.save()
+
+
+def test_overwrite_original_replaces_file_and_resets_log(doc: ImageDocument) -> None:
+    doc.apply({"op": "crop", "rect": {"x": 0, "y": 0, "width": 10, "height": 10}})
+    path = doc.overwrite_original()
+    assert path == doc.path and not doc.dirty
+    with Image.open(path) as written:
+        assert written.size == (10, 10)
+
+
 def test_save_is_non_destructive(doc: ImageDocument, tmp_path) -> None:
     original_bytes = open(doc.path, "rb").read()
     doc.apply({"op": "crop", "rect": {"x": 0, "y": 0, "width": 10, "height": 10}})

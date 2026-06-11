@@ -13,10 +13,12 @@ command (not implemented yet).
 
 from __future__ import annotations
 
+import base64
+import io
 import os
 from typing import Any
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from commands import CommandError
 
@@ -65,6 +67,17 @@ class ImageDocument:
         self.ops: list[dict[str, Any]] = []
         self._redo: list[dict[str, Any]] = []
 
+    @classmethod
+    def from_image(cls, image: Image.Image) -> "ImageDocument":
+        """An untitled document (e.g. pasted from the clipboard); save needs Save As."""
+        doc = cls.__new__(cls)
+        doc.path = ""
+        doc._original = image
+        doc._image = image
+        doc.ops = []
+        doc._redo = []
+        return doc
+
     @property
     def image(self) -> Image.Image:
         return self._image
@@ -72,6 +85,10 @@ class ImageDocument:
     @property
     def dirty(self) -> bool:
         return bool(self.ops)
+
+    @property
+    def untitled(self) -> bool:
+        return not self.path
 
     @property
     def edited_path(self) -> str:
@@ -100,8 +117,25 @@ class ImageDocument:
 
     def save(self) -> str:
         """Write the edited image next to the original; never touches it."""
+        if self.untitled:
+            raise CommandError("untitled image: use Save As to pick a location")
         self._image.save(self.edited_path, format="PNG")
         return self.edited_path
+
+    def overwrite_original(self) -> str:
+        """DESTRUCTIVE: replace the original file. The UI confirms before calling."""
+        if self.untitled:
+            raise CommandError("untitled image: there is no original to overwrite")
+        image = self._image
+        ext = os.path.splitext(self.path)[1].lower()
+        if ext in (".jpg", ".jpeg", ".bmp") and image.mode == "RGBA":
+            image = _flatten_to_white(image)
+        image.save(self.path)
+        # The edited state is now the baseline: restart the log from it.
+        self._original = self._image
+        self.ops.clear()
+        self._redo.clear()
+        return self.path
 
     def _replay(self) -> Image.Image:
         image = self._original
@@ -119,14 +153,7 @@ def _apply_op(image: Image.Image, command: dict[str, Any]) -> Image.Image:
 
 
 def _op_crop(image: Image.Image, command: dict[str, Any]) -> Image.Image:
-    rect = command["rect"]
-    left = max(rect["x"], 0)
-    top = max(rect["y"], 0)
-    right = min(rect["x"] + rect["width"], image.width)
-    bottom = min(rect["y"] + rect["height"], image.height)
-    if right <= left or bottom <= top:
-        raise CommandError("crop rect lies outside the image")
-    return image.crop((left, top, right, bottom))
+    return image.crop(_clamped_box(image, command["rect"]))
 
 
 def _op_rotate(image: Image.Image, command: dict[str, Any]) -> Image.Image:
@@ -181,10 +208,156 @@ def _op_resize_canvas(image: Image.Image, command: dict[str, Any]) -> Image.Imag
     return canvas
 
 
+def _flatten_to_white(image: Image.Image) -> Image.Image:
+    background = Image.new("RGB", image.size, (255, 255, 255))
+    background.paste(image, mask=image.getchannel("A"))
+    return background
+
+
+def _clamped_box(image: Image.Image, rect: dict[str, int]) -> tuple[int, int, int, int]:
+    left = max(rect["x"], 0)
+    top = max(rect["y"], 0)
+    right = min(rect["x"] + rect["width"], image.width)
+    bottom = min(rect["y"] + rect["height"], image.height)
+    if right <= left or bottom <= top:
+        raise CommandError("region lies outside the image")
+    return (left, top, right, bottom)
+
+
+def _op_blur_region(image: Image.Image, command: dict[str, Any]) -> Image.Image:
+    box = _clamped_box(image, command["rect"])
+    result = image.copy()
+    result.paste(result.crop(box).filter(ImageFilter.GaussianBlur(command.get("radius", 12))), box)
+    return result
+
+
+def _op_redact_region(image: Image.Image, command: dict[str, Any]) -> Image.Image:
+    box = _clamped_box(image, command["rect"])
+    result = image.copy()
+    if command.get("style", "solid") == "pixelate":
+        cell = command.get("pixel_size", 16)
+        region = result.crop(box)
+        coarse = region.resize((max(1, region.width // cell), max(1, region.height // cell)), Image.Resampling.NEAREST)
+        result.paste(coarse.resize(region.size, Image.Resampling.NEAREST), box)
+    else:
+        ImageDraw.Draw(result).rectangle(
+            (box[0], box[1], box[2] - 1, box[3] - 1), fill=_parse_color(command.get("color", "#000000"))[:3]
+        )
+    return result
+
+
+def _op_paste(image: Image.Image, command: dict[str, Any]) -> Image.Image:
+    if command.get("mode", "new_image") != "onto_current":
+        raise CommandError("paste new_image starts a new document; it is not a pixel op")
+    data = command.get("data")
+    if not data:
+        raise CommandError("paste onto_current needs embedded image data")
+    pasted = Image.open(io.BytesIO(base64.b64decode(data))).convert("RGBA")
+    position = command.get("position")
+    if position is None:
+        offset = ((image.width - pasted.width) // 2, (image.height - pasted.height) // 2)
+    else:
+        offset = (position["x"], position["y"])
+    result = image.convert("RGBA")
+    result.alpha_composite(pasted, dest=(max(0, offset[0]), max(0, offset[1])))
+    return result
+
+
+# Annotations rasterize at apply time: the op log still makes them fully
+# undoable, and later geometry ops (crop after annotate) stay simple because
+# the pixels are already in place when those ops run.
+
+_FONT_CANDIDATES = (
+    "DejaVuSans-Bold.ttf",
+    "DejaVuSans.ttf",
+    "arialbd.ttf",
+    "arial.ttf",
+    "segoeui.ttf",
+)
+
+
+def _load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    for name in _FONT_CANDIDATES:
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
+    return ImageFont.load_default(size)
+
+
+def _arrow_head(start: tuple[int, int], end: tuple[int, int], width: int) -> list[tuple[float, float]]:
+    """Triangle points for an arrow head at ``end``."""
+    import math
+
+    angle = math.atan2(end[1] - start[1], end[0] - start[0])
+    length = max(12.0, width * 4.0)
+    spread = math.pi / 7
+    return [
+        (end[0], end[1]),
+        (end[0] - length * math.cos(angle - spread), end[1] - length * math.sin(angle - spread)),
+        (end[0] - length * math.cos(angle + spread), end[1] - length * math.sin(angle + spread)),
+    ]
+
+
+def _op_annotate(image: Image.Image, command: dict[str, Any]) -> Image.Image:
+    shape = command["shape"]
+    kind = shape["kind"]
+    base = image.convert("RGBA")
+    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+
+    if kind == "rect":
+        rect = shape["rect"]
+        box = (rect["x"], rect["y"], rect["x"] + rect["width"], rect["y"] + rect["height"])
+        fill = _parse_color(shape["fill_color"]) if "fill_color" in shape else None
+        draw.rectangle(
+            box,
+            outline=_parse_color(shape.get("stroke_color", "#FF3B30")),
+            width=shape.get("stroke_width", 3),
+            fill=fill,
+        )
+    elif kind == "arrow":
+        start = (shape["start"]["x"], shape["start"]["y"])
+        end = (shape["end"]["x"], shape["end"]["y"])
+        color = _parse_color(shape.get("color", "#FF3B30"))
+        draw.line((start, end), fill=color, width=shape.get("width", 3))
+        draw.polygon(_arrow_head(start, end, shape.get("width", 3)), fill=color)
+    elif kind == "text":
+        position = (shape["position"]["x"], shape["position"]["y"])
+        font = _load_font(shape.get("font_size", 18))
+        if "background_color" in shape:
+            pad = 4
+            box = draw.textbbox(position, shape["text"], font=font)
+            draw.rectangle(
+                (box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad),
+                fill=_parse_color(shape["background_color"]),
+            )
+        draw.text(position, shape["text"], font=font, fill=_parse_color(shape.get("color", "#FF3B30")))
+    elif kind == "highlight":
+        rect = shape["rect"]
+        box = (rect["x"], rect["y"], rect["x"] + rect["width"], rect["y"] + rect["height"])
+        draw.rectangle(box, fill=_parse_color(shape.get("color", "#FFEB3B66")))
+    elif kind == "freehand":
+        points = [(p["x"], p["y"]) for p in shape["points"]]
+        width = shape.get("width", 3)
+        color = _parse_color(shape.get("color", "#FF3B30"))
+        draw.line(points, fill=color, width=width, joint="curve")
+        # Round caps so fast strokes do not look chopped.
+        radius = width / 2
+        for x, y in (points[0], points[-1]):
+            draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=color)
+
+    return Image.alpha_composite(base, overlay)
+
+
 _OPS = {
     "crop": _op_crop,
     "rotate": _op_rotate,
     "flip": _op_flip,
     "resize_image": _op_resize_image,
     "resize_canvas": _op_resize_canvas,
+    "annotate": _op_annotate,
+    "blur_region": _op_blur_region,
+    "redact_region": _op_redact_region,
+    "paste": _op_paste,
 }

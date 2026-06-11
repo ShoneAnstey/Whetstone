@@ -369,11 +369,16 @@
       "properties": {
         "op": { "const": "paste" },
         "mode": {
-          "description": "'new_image' opens clipboard contents as a new tab; 'onto_current' places it as a movable overlay object at position.",
+          "description": "'new_image' opens clipboard contents as a new image; 'onto_current' composites it onto the current image at position (centered if omitted).",
           "enum": ["new_image", "onto_current"],
           "default": "new_image"
         },
-        "position": { "$ref": "#/$defs/point" }
+        "position": { "$ref": "#/$defs/point" },
+        "data": {
+          "description": "Base64 PNG of the pasted pixels. Filled in from the clipboard when the command is built, so the operation log stays replayable after the clipboard changes.",
+          "type": "string",
+          "contentEncoding": "base64"
+        }
       },
       "required": ["op"],
       "additionalProperties": false
