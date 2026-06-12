@@ -6,8 +6,10 @@ commands; registered handlers apply them to the ImageDocument and refresh
 the view. This keeps the UI and the future AI command box on the identical
 code path.
 
-Editing works for raster formats Pillow can open; SVG (and other Qt-only
-formats) still display but are view-only.
+Images open in tabs: Open / paste-as-new / New image each get a tab, while
+arrow-key folder navigation replaces the image in the current tab. Editing
+works for raster formats Pillow can open; SVG (and other Qt-only formats)
+still display but are view-only.
 """
 
 from __future__ import annotations
@@ -49,13 +51,15 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QSpinBox,
+    QTabWidget,
     QToolButton,
+    QVBoxLayout,
     QWidget,
 )
 
 import export as export_mod
 from commands import CommandBus, CommandError, wrap
-from dialogs import ExportDialog, ResizeCanvasDialog, ResizeImageDialog
+from dialogs import ExportDialog, NewImageDialog, ResizeCanvasDialog, ResizeImageDialog
 from document import ImageDocument
 from palette import CommandPalette
 from version import version_string
@@ -64,6 +68,18 @@ SUPPORTED_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg"
 
 # Tools that drag out a rectangle, and the op each one feeds.
 RECT_TOOLS = ("crop", "rect", "highlight", "blur", "redact", "pixelate")
+
+TOOL_HINTS = {
+    "crop": "Crop: drag a region — Esc cancels",
+    "rect": "Rectangle: drag to draw an outline",
+    "arrow": "Arrow: drag from tail to head",
+    "text": "Text: click where the text should go",
+    "highlight": "Highlight: drag a region",
+    "freehand": "Draw: hold the button and drag",
+    "blur": "Blur: drag a region to blur",
+    "redact": "Redact: drag a region to black out",
+    "pixelate": "Pixelate: drag a region to pixelate",
+}
 
 PRESETS = [
     ("Favicon set (16/32/48 + .ico)", "favicon"),
@@ -114,6 +130,12 @@ def _png_bytes_from_qimage(qimage: QImage) -> bytes:
     return bytes(buffer.data())
 
 
+def _pil_png_bytes(image: Image.Image) -> bytes:
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
 def _checkerboard_brush() -> QBrush:
     tile = QPixmap(32, 32)
     tile.fill(QColor(150, 150, 150))
@@ -158,6 +180,9 @@ class ImageView(QGraphicsView):
         self._scene.setSceneRect(self._item.boundingRect())
         if refit:
             self.fit()
+
+    def pixmap(self) -> QPixmap:
+        return self._item.pixmap()
 
     def fit(self) -> None:
         if not self._item.pixmap().isNull():
@@ -298,23 +323,54 @@ class ImageView(QGraphicsView):
             self.fit()
 
 
-class MainWindow(QMainWindow):
+class ImageTab(QWidget):
+    """One open image: its view plus the per-tab document state."""
+
     def __init__(self) -> None:
         super().__init__()
         self.view = ImageView()
-        self.setCentralWidget(self.view)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.view)
+        self.doc: ImageDocument | None = None
+        self.path = ""
+        self.folder_images: list[str] = []
+        self.compare = False
+
+    @property
+    def empty(self) -> bool:
+        return self.doc is None and not self.path
+
+    @property
+    def dirty(self) -> bool:
+        return self.doc is not None and self.doc.dirty
+
+    def label(self) -> str:
+        star = "*" if self.dirty else ""
+        name = os.path.basename(self.path) if self.path else "Untitled"
+        return f"{star}{name}"
+
+
+class MainWindow(QMainWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        self.tabs = QTabWidget()
+        self.tabs.setTabsClosable(True)
+        self.tabs.setMovable(True)
+        self.tabs.setDocumentMode(True)
+        self.tabs.tabCloseRequested.connect(self._close_tab)
+        self.tabs.currentChanged.connect(self._tab_changed)
+        self.setCentralWidget(self.tabs)
         self.resize(1200, 800)
         self.setAcceptDrops(True)
-        self._path = ""
-        self._doc: ImageDocument | None = None
-        self._folder_images: list[str] = []
-        self._compare = False
+        self._bg_style = "dark"
         self._color = QColor("#FF3B30")
         self._all_actions: list[tuple[str, QAction]] = []
 
         self.bus = CommandBus()
         for op, handler in {
             "open": self._h_open,
+            "new_image": self._h_new_image,
             "save": self._h_save,
             "save_as": self._h_save_as,
             "overwrite_original": self._h_overwrite_original,
@@ -345,12 +401,82 @@ class MainWindow(QMainWindow):
         }.items():
             self.bus.register(op, handler)
 
-        self._build_toolbar()
+        self._build_tool_strip()
+        self._build_style_bar()
         self._build_menus()
         self._build_info_dock()
-        self._connect_view()
         self.statusBar().showMessage("Open an image to get started", 5000)
-        self._title()
+        self._update_chrome()
+
+    # ---- tab plumbing ----------------------------------------------------------
+
+    def _current(self) -> ImageTab | None:
+        return self.tabs.currentWidget()
+
+    def _require_tab(self) -> ImageTab:
+        tab = self._current()
+        if tab is None:
+            raise CommandError("no image open")
+        return tab
+
+    def _require_doc(self) -> ImageDocument:
+        tab = self._require_tab()
+        if tab.doc is None:
+            raise CommandError("no editable image open (SVG is view-only)")
+        return tab.doc
+
+    def _require_path(self) -> str:
+        tab = self._require_tab()
+        if not tab.path:
+            raise CommandError("no file on disk for this image yet — use Save As first")
+        return tab.path
+
+    def _add_tab(self) -> ImageTab:
+        tab = ImageTab()
+        tab.view.set_background_style(self._bg_style)
+        tab.view.region_picked.connect(self._region_picked)
+        tab.view.line_picked.connect(self._line_picked)
+        tab.view.point_picked.connect(self._point_picked)
+        tab.view.path_picked.connect(self._path_picked)
+        tab.view.tool_finished.connect(lambda: self._tool_actions["pan"].setChecked(True))
+        self.tabs.addTab(tab, "Untitled")
+        self.tabs.setCurrentWidget(tab)
+        return tab
+
+    def _tab_for_opening(self) -> ImageTab:
+        """Reuse the current tab if it is empty; otherwise open a new one."""
+        tab = self._current()
+        if tab is not None and tab.empty:
+            return tab
+        return self._add_tab()
+
+    def _close_tab(self, index: int) -> None:
+        tab = self.tabs.widget(index)
+        if tab is None or not self._confirm_discard(tab):
+            return
+        self.tabs.removeTab(index)
+        tab.deleteLater()
+        self._update_chrome()
+        self._update_info()
+
+    def _close_current_tab(self) -> None:
+        if self.tabs.count():
+            self._close_tab(self.tabs.currentIndex())
+
+    def _cycle_tab(self, step: int) -> None:
+        count = self.tabs.count()
+        if count > 1:
+            self.tabs.setCurrentIndex((self.tabs.currentIndex() + step) % count)
+
+    def _tab_changed(self, index: int) -> None:
+        tab = self._current()
+        self._tool_actions["pan"].setChecked(True)
+        if tab is not None:
+            tab.view.set_tool(None)
+            self.compare_action.setChecked(tab.compare)
+        self.statusBar().clearMessage()
+        self._update_chrome()
+        self._update_info()
 
     # ---- UI construction -------------------------------------------------------
 
@@ -369,7 +495,10 @@ class MainWindow(QMainWindow):
         cmd = lambda c: lambda: self._run(c)  # noqa: E731 — tiny command-builder lambdas
 
         file_menu = self.menuBar().addMenu("&File")
-        self._action(file_menu, "&Open…", "Ctrl+O", self._pick_file)
+        self._action(file_menu, "&New…", "Ctrl+N", self._new_image_dialog)
+        self._action(file_menu, "&Open…", "Ctrl+O", self._pick_files)
+        self._action(file_menu, "&Close tab", "Ctrl+W", self._close_current_tab)
+        file_menu.addSeparator()
         self._action(file_menu, "&Save edited copy", "Ctrl+S", cmd({"op": "save"}))
         self._action(file_menu, "Save &As…", "Ctrl+Shift+S", self._save_as_dialog)
         self._action(file_menu, "&Export…", "Ctrl+E", self._export_dialog)
@@ -420,11 +549,14 @@ class MainWindow(QMainWindow):
         view_menu.addSeparator()
         self._action(view_menu, "&Next image", "Right", cmd({"op": "navigate", "direction": "next"}))
         self._action(view_menu, "&Previous image", "Left", cmd({"op": "navigate", "direction": "previous"}))
+        self._action(view_menu, "Next &tab", "Ctrl+Tab", lambda: self._cycle_tab(1))
+        self._action(view_menu, "Previous ta&b", "Ctrl+Shift+Tab", lambda: self._cycle_tab(-1))
         view_menu.addSeparator()
         self._action(view_menu, "Command &palette…", "Ctrl+K", self._show_palette)
 
-    def _build_toolbar(self) -> None:
+    def _build_tool_strip(self) -> None:
         bar = self.addToolBar("Tools")
+        self.addToolBar(Qt.ToolBarArea.LeftToolBarArea, bar)
         bar.setMovable(False)
         self._tool_group = QActionGroup(self)
         self._tool_group.setExclusive(True)
@@ -454,7 +586,10 @@ class MainWindow(QMainWindow):
         tool("Blur", "6", "blur")
         tool("Redact", "7", "redact")
         tool("Pixelate", "8", "pixelate")
-        bar.addSeparator()
+
+    def _build_style_bar(self) -> None:
+        bar = self.addToolBar("Style")
+        bar.setMovable(False)
 
         self._color_button = QToolButton()
         self._color_button.setText("Color")
@@ -487,17 +622,18 @@ class MainWindow(QMainWindow):
         self._info_dock.hide()
         self._info_dock.visibilityChanged.connect(lambda visible: self.info_action.setChecked(visible))
 
-    def _connect_view(self) -> None:
-        self.view.region_picked.connect(self._region_picked)
-        self.view.line_picked.connect(self._line_picked)
-        self.view.point_picked.connect(self._point_picked)
-        self.view.path_picked.connect(self._path_picked)
-        self.view.tool_finished.connect(lambda: self._tool_actions["pan"].setChecked(True))
-
     # ---- toolbar plumbing -------------------------------------------------------
 
     def _select_tool(self, name: str | None) -> None:
-        self.view.set_tool(name)
+        tab = self._current()
+        if tab is None:
+            self._tool_actions["pan"].setChecked(True)
+            return
+        tab.view.set_tool(name)
+        if name:
+            self.statusBar().showMessage(TOOL_HINTS[name])
+        else:
+            self.statusBar().clearMessage()
 
     def _pick_color(self) -> None:
         color = QColorDialog.getColor(self._color, self, "Annotation color")
@@ -587,25 +723,26 @@ class MainWindow(QMainWindow):
         except OSError as error:
             self.statusBar().showMessage(f"File error: {error}", 6000)
 
-    def _require_doc(self) -> ImageDocument:
-        if self._doc is None:
-            raise CommandError("no editable image open (SVG is view-only)")
-        return self._doc
-
-    def _require_path(self) -> str:
-        if not self._path:
-            raise CommandError("no file on disk for this image yet — use Save As first")
-        return self._path
-
     # ---- handlers: document ops -------------------------------------------------
 
     def _h_open(self, command: dict) -> None:
         self.open_image(command["path"])
 
+    def _h_new_image(self, command: dict) -> None:
+        background = command.get("background", "#FFFFFF")
+        size = (command["width"], command["height"])
+        if background == "transparent":
+            image = Image.new("RGBA", size, (0, 0, 0, 0))
+        else:
+            raw = background.lstrip("#")
+            image = Image.new("RGB", size, tuple(int(raw[i : i + 2], 16) for i in (0, 2, 4)))
+        tab = self._tab_for_opening()
+        self._set_content(tab, "", ImageDocument.from_image(image))
+
     def _h_save(self, command: dict) -> None:
         path = self._require_doc().save()
         self.statusBar().showMessage(f"Saved {os.path.basename(path)}", 5000)
-        self._title()
+        self._update_chrome()
 
     def _h_save_as(self, command: dict) -> None:
         doc = self._require_doc()
@@ -614,7 +751,7 @@ class MainWindow(QMainWindow):
         export_mod.export_image(doc.image, path, format, quality=command.get("quality"))
         doc.mark_saved()
         self.statusBar().showMessage(f"Saved {os.path.basename(path)}", 5000)
-        self._title()
+        self._update_chrome()
 
     def _h_overwrite_original(self, command: dict) -> None:
         path = self._require_doc().overwrite_original()
@@ -667,12 +804,8 @@ class MainWindow(QMainWindow):
                 raise CommandError("clipboard has no image")
             image = Image.open(io.BytesIO(_png_bytes_from_qimage(qimage)))
             image.load()
-            if not self._confirm_discard():
-                return
-            self._doc = ImageDocument.from_image(image)
-            self._path = ""
-            self._folder_images = []
-            self._refresh()
+            tab = self._tab_for_opening()
+            self._set_content(tab, "", ImageDocument.from_image(image))
             return
         doc = self._require_doc()
         doc.apply(command)
@@ -680,7 +813,8 @@ class MainWindow(QMainWindow):
 
     def _paste_onto(self) -> None:
         """Build a paste command with the clipboard pixels embedded for replay."""
-        if self._doc is None:
+        tab = self._current()
+        if tab is None or tab.doc is None:
             self._run({"op": "paste", "mode": "new_image"})
             return
         qimage = QApplication.clipboard().image()
@@ -693,35 +827,38 @@ class MainWindow(QMainWindow):
     # ---- handlers: file ops ---------------------------------------------------------
 
     def _h_rename_file(self, command: dict) -> None:
+        tab = self._require_tab()
         path = self._require_path()
         new_path = os.path.join(os.path.dirname(path), command["new_name"])
         if os.path.exists(new_path):
             raise CommandError(f"{command['new_name']} already exists")
         os.rename(path, new_path)
-        self._path = new_path
-        if self._doc is not None:
-            self._doc.path = new_path
-        self._scan_folder()
-        self._title()
+        tab.path = new_path
+        if tab.doc is not None:
+            tab.doc.path = new_path
+        self._scan_folder(tab)
+        self._update_chrome()
         self._update_info()
 
     def _h_move_file(self, command: dict) -> None:
+        tab = self._require_tab()
         path = self._require_path()
         destination = command["destination_dir"]
         if not os.path.isdir(destination):
             raise CommandError(f"{destination} is not a folder")
         new_path = shutil.move(path, destination)
-        self._path = new_path
-        if self._doc is not None:
-            self._doc.path = new_path
-        self._scan_folder()
-        self._title()
+        tab.path = new_path
+        if tab.doc is not None:
+            tab.doc.path = new_path
+        self._scan_folder(tab)
+        self._update_chrome()
         self._update_info()
         self.statusBar().showMessage(f"Moved to {destination}", 5000)
 
     def _h_delete_file(self, command: dict) -> None:
         from PySide6.QtCore import QFile
 
+        tab = self._require_tab()
         path = self._require_path()
         if command.get("permanent"):
             answer = QMessageBox.warning(
@@ -736,17 +873,14 @@ class MainWindow(QMainWindow):
         elif not QFile.moveToTrash(path):
             raise CommandError("could not move the file to trash")
         self.statusBar().showMessage(f"Deleted {os.path.basename(path)}", 5000)
-        survivors = [p for p in self._folder_images if p != path]
-        index = self._folder_images.index(path) if path in self._folder_images else 0
-        self._doc = None
-        self._path = ""
+        survivors = [p for p in tab.folder_images if p != path]
+        index = tab.folder_images.index(path) if path in tab.folder_images else 0
+        tab.doc = None
+        tab.path = ""
         if survivors:
-            self.open_image(survivors[min(index, len(survivors) - 1)])
+            self._open_into(tab, survivors[min(index, len(survivors) - 1)])
         else:
-            self.view.set_pixmap(QPixmap())
-            self._folder_images = []
-            self._title()
-            self._update_info()
+            self._close_tab(self.tabs.indexOf(tab))
 
     def _h_open_folder(self, command: dict) -> None:
         from PySide6.QtCore import QUrl
@@ -757,28 +891,30 @@ class MainWindow(QMainWindow):
     # ---- handlers: view state ----------------------------------------------------
 
     def _h_navigate(self, command: dict) -> None:
-        if not self._folder_images or self._path not in self._folder_images or not self._confirm_discard():
+        tab = self._require_tab()
+        if not tab.folder_images or tab.path not in tab.folder_images or not self._confirm_discard(tab):
             return
-        index = self._folder_images.index(self._path)
+        index = tab.folder_images.index(tab.path)
         target = {
-            "next": (index + 1) % len(self._folder_images),
-            "previous": (index - 1) % len(self._folder_images),
+            "next": (index + 1) % len(tab.folder_images),
+            "previous": (index - 1) % len(tab.folder_images),
             "first": 0,
-            "last": len(self._folder_images) - 1,
+            "last": len(tab.folder_images) - 1,
         }[command["direction"]]
-        self.open_image(self._folder_images[target])
+        self._open_into(tab, tab.folder_images[target])
 
     def _h_zoom(self, command: dict) -> None:
+        view = self._require_tab().view
         level = command.get("level")
         if level is not None:
-            self.view.actual_size()
-            self.view.zoom(level)
+            view.actual_size()
+            view.zoom(level)
             return
         {
-            "in": lambda: self.view.zoom(1.25),
-            "out": lambda: self.view.zoom(0.8),
-            "fit": self.view.fit,
-            "actual": self.view.actual_size,
+            "in": lambda: view.zoom(1.25),
+            "out": lambda: view.zoom(0.8),
+            "fit": view.fit,
+            "actual": view.actual_size,
         }[command["mode"]]()
 
     def _h_fullscreen(self, command: dict) -> None:
@@ -786,60 +922,69 @@ class MainWindow(QMainWindow):
         self.showFullScreen() if enabled else self.showNormal()
 
     def _h_set_background(self, command: dict) -> None:
-        self.view.set_background_style(command["style"])
+        self._bg_style = command["style"]
+        for index in range(self.tabs.count()):
+            self.tabs.widget(index).view.set_background_style(self._bg_style)
 
     def _h_compare(self, command: dict) -> None:
+        tab = self._require_tab()
         doc = self._require_doc()
-        self._compare = command.get("enabled", not self._compare)
-        self.compare_action.setChecked(self._compare)
-        shown = doc._original if self._compare else doc.image
-        self.view.set_pixmap(_pixmap_from_pil(shown), refit=False)
-        self.statusBar().showMessage("Showing original" if self._compare else "Showing edited", 3000)
+        tab.compare = command.get("enabled", not tab.compare)
+        self.compare_action.setChecked(tab.compare)
+        shown = doc._original if tab.compare else doc.image
+        tab.view.set_pixmap(_pixmap_from_pil(shown), refit=False)
+        self.statusBar().showMessage("Showing original" if tab.compare else "Showing edited", 3000)
 
     def _toggle_compare(self) -> None:
         self._run({"op": "compare", "enabled": self.compare_action.isChecked()})
 
     # ---- dialogs ------------------------------------------------------------------
 
-    def _pick_file(self) -> None:
-        if not self._confirm_discard():
-            return
+    def _new_image_dialog(self) -> None:
+        command = NewImageDialog(self).command()
+        if command:
+            self._run(command)
+
+    def _pick_files(self) -> None:
+        tab = self._current()
+        start = os.path.dirname(tab.path) if tab is not None and tab.path else ""
         patterns = " ".join(f"*{ext}" for ext in SUPPORTED_EXTENSIONS)
-        start = os.path.dirname(self._path) if self._path else ""
-        path, _ = QFileDialog.getOpenFileName(self, "Open image", start, f"Images ({patterns})")
-        if path:
+        paths, _ = QFileDialog.getOpenFileNames(self, "Open images", start, f"Images ({patterns})")
+        for path in paths:
             self._run({"op": "open", "path": path})
 
     def _save_as_dialog(self) -> None:
-        if self._doc is None:
+        tab = self._current()
+        if tab is None or tab.doc is None:
             self.statusBar().showMessage("no editable image open", 5000)
             return
-        suggestion = self._doc.edited_path if self._path else os.path.expanduser("~/untitled.png")
+        suggestion = tab.doc.edited_path if tab.path else os.path.expanduser("~/untitled.png")
         path, _ = QFileDialog.getSaveFileName(self, "Save As", suggestion, "Images (*.png *.jpg *.webp)")
         if not path:
             return
-        if self._doc.untitled:
-            self._doc.path = path  # adopt the location: future saves go next to it
-            self._path = path
-            self._scan_folder()
+        if tab.doc.untitled:
+            tab.doc.path = path  # adopt the location: future saves go next to it
+            tab.path = path
+            self._scan_folder(tab)
         self._run({"op": "save_as", "path": path})
 
     def _export_dialog(self) -> None:
-        if self._doc is None:
+        tab = self._current()
+        if tab is None or tab.doc is None:
             self.statusBar().showMessage("no editable image open", 5000)
             return
-        stem = os.path.splitext(self._path)[0] if self._path else os.path.expanduser("~/untitled")
-        dialog = ExportDialog(self, f"{stem}.webp")
-        command = dialog.command()
+        stem = os.path.splitext(tab.path)[0] if tab.path else os.path.expanduser("~/untitled")
+        command = ExportDialog(self, f"{stem}.webp").command()
         if command:
             self._run(command)
 
     def _preset_runner(self, preset: str):
         def run() -> None:
-            if self._doc is None:
+            tab = self._current()
+            if tab is None or tab.doc is None:
                 self.statusBar().showMessage("no editable image open", 5000)
                 return
-            start = os.path.dirname(self._path) if self._path else ""
+            start = os.path.dirname(tab.path) if tab.path else ""
             output_dir = QFileDialog.getExistingDirectory(self, "Write assets to folder", start)
             if output_dir:
                 self._run({"op": "export_preset", "preset": preset, "output_dir": output_dir})
@@ -847,47 +992,52 @@ class MainWindow(QMainWindow):
         return run
 
     def _overwrite_with_confirm(self) -> None:
-        if self._doc is None or not self._path:
+        tab = self._current()
+        if tab is None or tab.doc is None or not tab.path:
             self.statusBar().showMessage("no original file to overwrite", 5000)
             return
         answer = QMessageBox.warning(
             self,
             "Overwrite original",
-            f"Replace {os.path.basename(self._path)} with the edited image?\nThe original pixels will be lost.",
+            f"Replace {os.path.basename(tab.path)} with the edited image?\nThe original pixels will be lost.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
         )
         if answer == QMessageBox.StandardButton.Yes:
             self._run({"op": "overwrite_original"})
 
     def _rename_dialog(self) -> None:
-        if not self._path:
+        tab = self._current()
+        if tab is None or not tab.path:
             self.statusBar().showMessage("no file on disk to rename", 5000)
             return
-        name, ok = QInputDialog.getText(self, "Rename", "New name:", text=os.path.basename(self._path))
-        if ok and name and name != os.path.basename(self._path):
+        name, ok = QInputDialog.getText(self, "Rename", "New name:", text=os.path.basename(tab.path))
+        if ok and name and name != os.path.basename(tab.path):
             self._run({"op": "rename_file", "new_name": name})
 
     def _move_dialog(self) -> None:
-        if not self._path:
+        tab = self._current()
+        if tab is None or not tab.path:
             self.statusBar().showMessage("no file on disk to move", 5000)
             return
-        destination = QFileDialog.getExistingDirectory(self, "Move to folder", os.path.dirname(self._path))
+        destination = QFileDialog.getExistingDirectory(self, "Move to folder", os.path.dirname(tab.path))
         if destination:
             self._run({"op": "move_file", "destination_dir": destination})
 
     def _resize_image_dialog(self) -> None:
-        if self._doc is None:
+        tab = self._current()
+        if tab is None or tab.doc is None:
             self.statusBar().showMessage("no editable image open", 5000)
             return
-        command = ResizeImageDialog(self, self._doc.image.width, self._doc.image.height).command()
+        command = ResizeImageDialog(self, tab.doc.image.width, tab.doc.image.height).command()
         if command:
             self._run(command)
 
     def _resize_canvas_dialog(self) -> None:
-        if self._doc is None:
+        tab = self._current()
+        if tab is None or tab.doc is None:
             self.statusBar().showMessage("no editable image open", 5000)
             return
-        command = ResizeCanvasDialog(self, self._doc.image.width, self._doc.image.height).command()
+        command = ResizeCanvasDialog(self, tab.doc.image.width, tab.doc.image.height).command()
         if command:
             self._run(command)
 
@@ -904,97 +1054,112 @@ class MainWindow(QMainWindow):
     # ---- document/view glue ---------------------------------------------------------
 
     def open_image(self, path: str) -> bool:
+        """Open in a new tab (or the current one if it is empty)."""
+        return self._open_into(self._tab_for_opening(), path)
+
+    def _open_into(self, tab: ImageTab, path: str) -> bool:
         path = os.path.abspath(path)
         try:
-            self._doc = ImageDocument(path)
+            doc: ImageDocument | None = ImageDocument(path)
         except Exception:
-            self._doc = None  # Pillow can't edit it; Qt may still display it
-        if self._doc is not None:
-            pixmap = _pixmap_from_pil(self._doc.image)
-        else:
+            doc = None  # Pillow can't edit it; Qt may still display it
+        if doc is None:
             pixmap = QPixmap(path)
             if pixmap.isNull():
                 self.statusBar().showMessage(f"Cannot open {os.path.basename(path)}", 6000)
                 return False
-        self._path = path
-        self._compare = False
-        self.compare_action.setChecked(False)
-        self.view.set_pixmap(pixmap)
-        self._scan_folder()
-        self._title(pixmap)
-        self._update_info()
+        else:
+            pixmap = None
+        self._set_content(tab, path, doc, pixmap)
         return True
 
-    def _refresh(self, refit: bool = True) -> None:
-        if self._doc is None:
-            return
-        self._compare = False
-        self.compare_action.setChecked(False)
-        pixmap = _pixmap_from_pil(self._doc.image)
-        self.view.set_pixmap(pixmap, refit=refit)
-        self._title(pixmap)
+    def _set_content(self, tab: ImageTab, path: str, doc: ImageDocument | None, pixmap: QPixmap | None = None) -> None:
+        tab.doc = doc
+        tab.path = os.path.abspath(path) if path else ""
+        tab.compare = False
+        if doc is not None:
+            pixmap = _pixmap_from_pil(doc.image)
+        tab.view.set_pixmap(pixmap)
+        self._scan_folder(tab)
+        if tab is self._current():
+            self.compare_action.setChecked(False)
+        self._update_chrome()
         self._update_info()
 
-    def _confirm_discard(self) -> bool:
-        if self._doc is None or not self._doc.dirty:
+    def _refresh(self, refit: bool = True) -> None:
+        tab = self._current()
+        if tab is None or tab.doc is None:
+            return
+        tab.compare = False
+        self.compare_action.setChecked(False)
+        tab.view.set_pixmap(_pixmap_from_pil(tab.doc.image), refit=refit)
+        self._update_chrome()
+        self._update_info()
+
+    def _confirm_discard(self, tab: ImageTab) -> bool:
+        if not tab.dirty:
             return True
         answer = QMessageBox.question(
             self,
             "Unsaved edits",
-            "This image has unsaved edits. Discard them?",
+            f"{tab.label().lstrip('*')} has unsaved edits. Discard them?",
             QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
         )
         return answer == QMessageBox.StandardButton.Discard
 
-    def _scan_folder(self) -> None:
-        folder = os.path.dirname(self._path)
+    def _scan_folder(self, tab: ImageTab) -> None:
+        if not tab.path:
+            tab.folder_images = []
+            return
+        folder = os.path.dirname(tab.path)
         try:
             names = sorted(os.listdir(folder), key=str.lower)
         except OSError:
             names = []
-        self._folder_images = [os.path.join(folder, n) for n in names if is_image_file(os.path.join(folder, n))]
+        tab.folder_images = [os.path.join(folder, n) for n in names if is_image_file(os.path.join(folder, n))]
 
-    def _title(self, pixmap: QPixmap | None = None) -> None:
+    def _update_chrome(self) -> None:
         suffix = f"Whetstone {version_string()}"
-        if not self._path and self._doc is None:
+        tab = self._current()
+        if tab is None:
             self.setWindowTitle(suffix)
             return
-        edited = "*" if self._doc is not None and self._doc.dirty else ""
-        name = os.path.basename(self._path) if self._path else "Untitled"
+        self.tabs.setTabText(self.tabs.indexOf(tab), tab.label())
         position = ""
-        if self._path in self._folder_images:
-            position = f"  [{self._folder_images.index(self._path) + 1}/{len(self._folder_images)}]"
-        if pixmap is None and self._doc is not None:
-            dims = f"  —  {self._doc.image.width}x{self._doc.image.height}"
-        else:
-            dims = f"  —  {pixmap.width()}x{pixmap.height()}" if pixmap else ""
-        self.setWindowTitle(f"{edited}{name}{dims}{position}  —  {suffix}")
+        if tab.path in tab.folder_images:
+            position = f"  [{tab.folder_images.index(tab.path) + 1}/{len(tab.folder_images)}]"
+        pixmap = tab.view.pixmap()
+        dims = f"  —  {pixmap.width()}x{pixmap.height()}" if not pixmap.isNull() else ""
+        self.setWindowTitle(f"{tab.label()}{dims}{position}  —  {suffix}")
 
     def _update_info(self) -> None:
         if not self._info_dock.isVisible():
             return
         while self._info_form.rowCount():
             self._info_form.removeRow(0)
+        tab = self._current()
+        if tab is None:
+            return
 
         def row(label: str, value: str) -> None:
             value_label = QLabel(value)
             value_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             self._info_form.addRow(f"{label}:", value_label)
 
-        if self._path:
-            row("Name", os.path.basename(self._path))
-            row("Folder", os.path.dirname(self._path))
+        if tab.path:
+            row("Name", os.path.basename(tab.path))
+            row("Folder", os.path.dirname(tab.path))
             try:
-                stat = os.stat(self._path)
+                stat = os.stat(tab.path)
                 row("Size", _human_size(stat.st_size))
                 row("Modified", datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M"))
             except OSError:
                 pass
-        if self._doc is not None:
-            row("Dimensions", f"{self._doc.image.width} x {self._doc.image.height}")
-            row("Mode", self._doc.image.mode)
-            row("Edits", str(len(self._doc.ops)))
-            exif = self._doc._original.getexif()
+        if tab.doc is not None:
+            row("Dimensions", f"{tab.doc.image.width} x {tab.doc.image.height}")
+            row("Mode", tab.doc.image.mode)
+            row("Edits", str(len(tab.doc.ops)))
+            exif = tab.doc._original.getexif()
             merged = dict(exif)
             try:
                 merged.update(exif.get_ifd(0x8769))
@@ -1014,18 +1179,18 @@ class MainWindow(QMainWindow):
     def dropEvent(self, event) -> None:  # noqa: N802 — Qt naming
         for url in event.mimeData().urls():
             if url.isLocalFile() and is_image_file(url.toLocalFile()):
-                if self._confirm_discard():
-                    self._run({"op": "open", "path": url.toLocalFile()})
-                break
+                self._run({"op": "open", "path": url.toLocalFile()})
 
     def closeEvent(self, event) -> None:  # noqa: N802 — Qt naming
-        if self._confirm_discard():
-            event.accept()
-        else:
-            event.ignore()
-
-
-def _pil_png_bytes(image: Image.Image) -> bytes:
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
-    return buffer.getvalue()
+        dirty = [self.tabs.widget(i).label().lstrip("*") for i in range(self.tabs.count()) if self.tabs.widget(i).dirty]
+        if dirty:
+            answer = QMessageBox.question(
+                self,
+                "Unsaved edits",
+                f"{len(dirty)} image(s) have unsaved edits. Discard them?",
+                QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+            )
+            if answer != QMessageBox.StandardButton.Discard:
+                event.ignore()
+                return
+        event.accept()

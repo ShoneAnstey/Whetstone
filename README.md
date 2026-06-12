@@ -23,12 +23,14 @@ receipts. Local-first: nothing leaves the machine.
 
 ## Features
 
-**Viewer** — opens PNG, JPG, WebP, GIF, BMP (SVG view-only); arrow-key
-navigation through the folder; zoom/fit/actual size; fullscreen; light, dark,
-or checkerboard background; info panel with file stats and EXIF; drag & drop
-to open; single-instance (a second launch reuses the running window).
+**Viewer** — opens PNG, JPG, WebP, GIF, BMP (SVG view-only) in tabs;
+arrow-key navigation through the folder; zoom/fit/actual size; fullscreen;
+light, dark, or checkerboard background; info panel with file stats and EXIF;
+drag & drop to open; single-instance (a second launch reuses the running
+window). Tools live in a strip on the left, with a hint in the status bar
+when you pick one.
 
-**Quick editor** — crop, rotate, flip, resize image, resize canvas; annotate
+**Quick editor** — new blank images (Ctrl+N); crop, rotate, flip, resize image, resize canvas; annotate
 with rectangles, arrows, text, highlights, and freehand drawing; blur,
 black-out, or pixelate regions (receipts, secrets, faces); paste from the
 clipboard (as a new image or onto the current one); copy the edited image or
@@ -53,6 +55,8 @@ thumbnail.
 | Key | Action |
 |-----|--------|
 | ←/→ | Previous / next image in folder |
+| Ctrl+N / Ctrl+W | New image / close tab |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
 | Ctrl+wheel, Ctrl+± | Zoom |
 | Ctrl+0 / Ctrl+1 | Fit to window / actual size |
 | C | Crop (drag a region) |

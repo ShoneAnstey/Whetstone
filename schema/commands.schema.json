@@ -61,6 +61,7 @@
     "command": {
       "oneOf": [
         { "$ref": "#/$defs/open" },
+        { "$ref": "#/$defs/new_image" },
         { "$ref": "#/$defs/save" },
         { "$ref": "#/$defs/save_as" },
         { "$ref": "#/$defs/overwrite_original" },
@@ -99,6 +100,24 @@
         "path": { "type": "string", "minLength": 1 }
       },
       "required": ["op", "path"],
+      "additionalProperties": false
+    },
+    "new_image": {
+      "description": "Create a blank image in a new tab. Untitled until Save As.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "new_image" },
+        "width": { "type": "integer", "minimum": 1, "maximum": 32768 },
+        "height": { "type": "integer", "minimum": 1, "maximum": 32768 },
+        "background": {
+          "oneOf": [
+            { "$ref": "#/$defs/color" },
+            { "const": "transparent" }
+          ],
+          "default": "#FFFFFF"
+        }
+      },
+      "required": ["op", "width", "height"],
       "additionalProperties": false
     },
     "save": {

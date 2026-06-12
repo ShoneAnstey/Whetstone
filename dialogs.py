@@ -29,6 +29,38 @@ from PySide6.QtWidgets import (
 ANCHORS = ["top-left", "top", "top-right", "left", "center", "right", "bottom-left", "bottom", "bottom-right"]
 
 
+class NewImageDialog(QDialog):
+    def __init__(self, parent) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("New image")
+        self.width_spin = QSpinBox(minimum=1, maximum=32768, value=1280)
+        self.height_spin = QSpinBox(minimum=1, maximum=32768, value=720)
+        self.background = QComboBox()
+        self.background.addItems(["white", "transparent", "black"])
+
+        form = QFormLayout(self)
+        form.addRow("Width (px)", self.width_spin)
+        form.addRow("Height (px)", self.height_spin)
+        form.addRow("Background", self.background)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def command(self) -> dict | None:
+        if self.exec() != QDialog.DialogCode.Accepted:
+            return None
+        background = {"white": "#FFFFFF", "transparent": "transparent", "black": "#000000"}[
+            self.background.currentText()
+        ]
+        return {
+            "op": "new_image",
+            "width": self.width_spin.value(),
+            "height": self.height_spin.value(),
+            "background": background,
+        }
+
+
 class ResizeImageDialog(QDialog):
     def __init__(self, parent, width: int, height: int) -> None:
         super().__init__(parent)

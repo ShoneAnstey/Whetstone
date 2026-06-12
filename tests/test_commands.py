@@ -13,6 +13,7 @@ from commands import CommandBus, CommandError, known_ops, wrap  # noqa: E402
 
 VALID_COMMANDS = [
     {"op": "open", "path": "/tmp/shot.png"},
+    {"op": "new_image", "width": 1280, "height": 720, "background": "transparent"},
     {"op": "crop", "rect": {"x": 10, "y": 20, "width": 300, "height": 200}},
     {"op": "resize_image", "width": 1200},
     {"op": "resize_image", "scale": 0.5, "keep_aspect": True, "filter": "bicubic"},
