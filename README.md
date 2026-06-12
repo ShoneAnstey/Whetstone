@@ -50,6 +50,17 @@ thumbnail.
 
 **Command palette** — Ctrl+K, type what you want, Enter.
 
+**AI command box** — Ctrl+Space, describe the chore in English: *"make this
+1200 wide and export under 500 KB as webp"*, *"favicon set from this logo"*,
+*"rotate it and crop to a square"*. The AI translates your request into the
+same commands the menus use; you see the plan (and where it will act, drawn
+on the image) before anything runs, and it's all undoable. Works with
+Anthropic, OpenAI, or any OpenAI-compatible endpoint — including a local
+Ollama, so it can be 100% offline. Your API key lives in the OS keychain.
+Only your text and the image's metadata are sent — never the pixels. Plans
+that touch files on disk get an extra confirmation. AI is entirely optional;
+everything works without it.
+
 ## Keyboard shortcuts
 
 | Key | Action |
@@ -69,6 +80,7 @@ thumbnail.
 | Ctrl+S / Ctrl+Shift+S / Ctrl+E | Save edited copy / Save As / Export |
 | Ctrl+C / Ctrl+V | Copy image / paste as new image (Ctrl+Shift+V pastes onto the current one) |
 | Ctrl+K | Command palette |
+| Ctrl+Space | AI command box |
 
 ## Architecture
 
@@ -93,8 +105,9 @@ Tests: `pip install -r requirements-dev.txt && pytest tests/`
 
 ## Roadmap
 
-- **Phase 2**: AI command box (Anthropic/OpenAI/local endpoints, keys in the
-  OS keychain), batch resize/convert/compress, oversized-image warnings.
+- **Phase 2 (remaining)**: vision-assisted AI commands ("blur the email
+  address" — explicit opt-in before the image is sent), batch
+  resize/convert/compress, oversized-image warnings.
 - **Phase 3**: watched-folder gallery with SQLite index, search, duplicate
   detection, local OCR, website asset audits.
 

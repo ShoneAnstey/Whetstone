@@ -57,7 +57,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import ai
 import export as export_mod
+from ai_box import AICommandDialog, AISettingsDialog
 from commands import CommandBus, CommandError, wrap
 from dialogs import ExportDialog, NewImageDialog, ResizeCanvasDialog, ResizeImageDialog
 from document import ImageDocument
@@ -172,6 +174,24 @@ class ImageView(QGraphicsView):
         self._preview = None
         self._path_points: list[QPointF] = []
         self._preview_pen = QPen(QColor("#26C6DA"), 0, Qt.PenStyle.DashLine)
+        self._proposal_items: list = []
+
+    # ---- AI proposal overlay ---------------------------------------------------
+
+    def show_proposal_rects(self, rects: list[dict]) -> None:
+        """Dashed orange outlines showing where an AI plan would act."""
+        self.clear_proposal()
+        pen = QPen(QColor("#FF9800"), 0, Qt.PenStyle.DashLine)
+        for rect in rects:
+            item = QGraphicsRectItem(rect["x"], rect["y"], rect["width"], rect["height"])
+            item.setPen(pen)
+            self._scene.addItem(item)
+            self._proposal_items.append(item)
+
+    def clear_proposal(self) -> None:
+        for item in self._proposal_items:
+            self._scene.removeItem(item)
+        self._proposal_items = []
 
     # ---- pixmap / zoom --------------------------------------------------------
 
@@ -553,6 +573,10 @@ class MainWindow(QMainWindow):
         self._action(view_menu, "Previous ta&b", "Ctrl+Shift+Tab", lambda: self._cycle_tab(-1))
         view_menu.addSeparator()
         self._action(view_menu, "Command &palette…", "Ctrl+K", self._show_palette)
+
+        ai_menu = self.menuBar().addMenu("A&I")
+        self._action(ai_menu, "AI &command…", "Ctrl+Space", self._show_ai_box)
+        self._action(ai_menu, "AI &settings…", None, lambda: AISettingsDialog(self).exec())
 
     def _build_tool_strip(self) -> None:
         bar = self.addToolBar("Tools")
@@ -1045,6 +1069,55 @@ class MainWindow(QMainWindow):
         palette = CommandPalette(self, self._all_actions)
         palette.move(self.mapToGlobal(self.rect().center()) - palette.rect().center())
         palette.exec()
+
+    # ---- AI command box ----------------------------------------------------------
+
+    def _ai_context(self) -> dict:
+        tab = self._current()
+        if tab is None or tab.doc is None:
+            return {}
+        context = {
+            "name": os.path.basename(tab.path) if tab.path else "untitled",
+            "width": tab.doc.image.width,
+            "height": tab.doc.image.height,
+            "format": tab.doc.image.mode,
+        }
+        if tab.path:
+            context["folder"] = os.path.dirname(tab.path)
+            try:
+                context["file_size"] = os.path.getsize(tab.path)
+            except OSError:
+                pass
+        return context
+
+    def _show_ai_box(self) -> None:
+        dialog = AICommandDialog(self, self._ai_context(), self.bus.validate)
+        tab = self._current()
+        if tab is not None:
+            dialog.proposal_ready.connect(lambda doc: tab.view.show_proposal_rects(ai.proposal_rects(doc)))
+        accepted = dialog.exec() == AICommandDialog.DialogCode.Accepted
+        if tab is not None:
+            tab.view.clear_proposal()
+        if not accepted or not dialog.document:
+            return
+        commands = dialog.document.get("commands", [])
+        risky = sorted({c["op"] for c in commands if c["op"] in ai.RISKY_OPS})
+        if risky:
+            answer = QMessageBox.warning(
+                self,
+                "AI plan touches files",
+                "This plan includes file operations: " + ", ".join(risky) + "\nProceed?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        try:
+            self.bus.execute(dialog.document)
+            self.statusBar().showMessage(f"Applied {len(commands)} AI command(s) — Ctrl+Z to undo", 6000)
+        except CommandError as error:
+            self.statusBar().showMessage(str(error), 6000)
+        except OSError as error:
+            self.statusBar().showMessage(f"File error: {error}", 6000)
 
     def _toggle_info(self) -> None:
         self._info_dock.setVisible(self.info_action.isChecked())

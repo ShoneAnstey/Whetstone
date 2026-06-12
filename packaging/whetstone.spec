@@ -35,7 +35,13 @@ a = Analysis(
     pathex=[str(root_dir)],
     binaries=[],
     datas=datas,
-    hiddenimports=[],
+    # keyring discovers backends via entry points, which PyInstaller's static
+    # analysis can miss — name them explicitly per platform.
+    hiddenimports=(
+        ["keyring.backends.Windows", "keyring.backends.chainer"]
+        if is_windows
+        else ["keyring.backends.SecretService", "keyring.backends.chainer"]
+    ),
     hookspath=[],
     runtime_hooks=[],
     excludes=[
