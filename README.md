@@ -25,10 +25,24 @@ receipts. Local-first: nothing leaves the machine.
 
 **Viewer** — opens PNG, JPG, WebP, GIF, BMP (SVG view-only) in tabs;
 arrow-key navigation through the folder; zoom/fit/actual size; fullscreen;
-light, dark, or checkerboard background; info panel with file stats and EXIF;
-drag & drop to open; single-instance (a second launch reuses the running
-window). Tools live in a strip on the left, with a hint in the status bar
-when you pick one.
+light, dark, or checkerboard background; drag & drop to open;
+single-instance (a second launch reuses the running window). A dark,
+icon-driven workspace in the style of modern pro editors: tools live in an
+icon strip on the left (with a hint in the status bar when you pick one),
+and the status bar shows live cursor position, image dimensions, and zoom.
+
+**Dockable panels** — arrange, tab, or hide them; the layout persists between
+sessions:
+
+- **Materials** (F7) — annotation color with preset and recently-used
+  swatches, line width, and text size.
+- **History** (F6) — every edit as a row; click any entry (including
+  "Original") to rewind or fast-forward the image to that point.
+- **Navigator** (F8) — overview thumbnail with a viewport rectangle; drag it
+  to pan around a zoomed image.
+- **Thumbnails** (F9) — a filmstrip of every image in the current folder;
+  click to switch (thumbnails load in the background).
+- **Info** (I) — file stats, dimensions, and EXIF.
 
 **Quick editor** — new blank images (Ctrl+N); crop, rotate, flip, resize image, resize canvas; annotate
 with rectangles, arrows, text, highlights, and freehand drawing; blur,
@@ -75,6 +89,7 @@ everything works without it.
 | Esc | Back to pan |
 | O | Compare with original |
 | I | Info panel |
+| F6 / F7 / F8 / F9 | History / Materials / Navigator / Thumbnails panels |
 | R / Shift+R / H / V | Rotate cw / ccw, flip horizontal / vertical |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
 | Ctrl+S / Ctrl+Shift+S / Ctrl+E | Save edited copy / Save As / Export |

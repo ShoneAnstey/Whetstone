@@ -20,7 +20,8 @@ QUALITY_FLOOR = 10
 QUALITY_CEILING = 95
 
 
-def _flatten_to_white(image: Image.Image) -> Image.Image:
+def flatten_to_white(image: Image.Image) -> Image.Image:
+    """Composite an RGBA image onto white for formats without alpha."""
     background = Image.new("RGB", image.size, (255, 255, 255))
     background.paste(image, mask=image.getchannel("A"))
     return background
@@ -28,7 +29,7 @@ def _flatten_to_white(image: Image.Image) -> Image.Image:
 
 def _prepare(image: Image.Image, format: str) -> Image.Image:
     if format == "jpeg":
-        return _flatten_to_white(image) if image.mode == "RGBA" else image.convert("RGB")
+        return flatten_to_white(image) if image.mode == "RGBA" else image.convert("RGB")
     if image.mode not in ("RGB", "RGBA"):
         return image.convert("RGBA")
     return image

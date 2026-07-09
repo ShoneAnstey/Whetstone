@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 import ai
+import theme
 
 SETTINGS_ORG = "XPC"
 SETTINGS_APP = "Whetstone"
@@ -68,7 +69,7 @@ class AISettingsDialog(QDialog):
 
         self.note = QLabel("")
         self.note.setWordWrap(True)
-        self.note.setStyleSheet("color: #a66;")
+        self.note.setStyleSheet(f"color: {theme.DANGER};")
 
         form = QFormLayout(self)
         form.addRow("Provider", self.provider)

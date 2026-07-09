@@ -18,58 +18,39 @@ import base64
 import io
 import os
 import shutil
-from datetime import datetime
 
-from PIL import ExifTags, Image
-from PySide6.QtCore import QBuffer, QPointF, Qt, Signal
-from PySide6.QtGui import (
-    QAction,
-    QActionGroup,
-    QBrush,
-    QColor,
-    QImage,
-    QKeySequence,
-    QPainter,
-    QPainterPath,
-    QPen,
-    QPixmap,
-)
+from PIL import Image
+from PySide6.QtCore import QBuffer, QSettings, QSize, Qt
+from PySide6.QtGui import QAction, QActionGroup, QImage, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
-    QColorDialog,
     QDockWidget,
     QFileDialog,
-    QFormLayout,
-    QGraphicsLineItem,
-    QGraphicsPathItem,
-    QGraphicsPixmapItem,
-    QGraphicsRectItem,
-    QGraphicsScene,
-    QGraphicsView,
     QInputDialog,
-    QLabel,
     QMainWindow,
     QMessageBox,
-    QSpinBox,
     QTabWidget,
-    QToolButton,
-    QVBoxLayout,
-    QWidget,
 )
 
 import ai
 import export as export_mod
+import icons
 from ai_box import AICommandDialog, AISettingsDialog
+from canvas import ImageTab
 from commands import CommandBus, CommandError, wrap
 from dialogs import ExportDialog, NewImageDialog, ResizeCanvasDialog, ResizeImageDialog
 from document import ImageDocument
 from palette import CommandPalette
+from panels.history import HistoryPanel
+from panels.info import InfoPanel, human_size
+from panels.materials import MaterialsPanel
+from panels.navigator import NavigatorPanel
+from panels.thumbstrip import ThumbStripPanel
+from qt_image import pil_to_qimage, pil_to_qpixmap
+from statusbar import StatusBarInfo
 from version import version_string
 
 SUPPORTED_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg")
-
-# Tools that drag out a rectangle, and the op each one feeds.
-RECT_TOOLS = ("crop", "rect", "highlight", "blur", "redact", "pixelate")
 
 TOOL_HINTS = {
     "crop": "Crop: drag a region — Esc cancels",
@@ -92,37 +73,9 @@ PRESETS = [
     ("Thumbnail (320)", "thumbnail-320"),
 ]
 
-EXIF_FIELDS = (
-    "Make",
-    "Model",
-    "DateTime",
-    "DateTimeOriginal",
-    "ExposureTime",
-    "FNumber",
-    "ISOSpeedRatings",
-    "FocalLength",
-)
-
 
 def is_image_file(path: str) -> bool:
     return os.path.isfile(path) and path.lower().endswith(SUPPORTED_EXTENSIONS)
-
-
-def _human_size(num_bytes: int) -> str:
-    if num_bytes < 1024:
-        return f"{num_bytes} B"
-    if num_bytes < 1024 * 1024:
-        return f"{num_bytes / 1024:.1f} KB"
-    return f"{num_bytes / (1024 * 1024):.2f} MB"
-
-
-def _pixmap_from_pil(image: Image.Image) -> QPixmap:
-    """Pillow image to QPixmap via an in-memory PNG (robust across modes)."""
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
-    pixmap = QPixmap()
-    pixmap.loadFromData(buffer.getvalue(), "PNG")
-    return pixmap
 
 
 def _png_bytes_from_qimage(qimage: QImage) -> bytes:
@@ -130,245 +83,6 @@ def _png_bytes_from_qimage(qimage: QImage) -> bytes:
     buffer.open(QBuffer.OpenModeFlag.WriteOnly)
     qimage.save(buffer, "PNG")
     return bytes(buffer.data())
-
-
-def _pil_png_bytes(image: Image.Image) -> bytes:
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
-    return buffer.getvalue()
-
-
-def _checkerboard_brush() -> QBrush:
-    tile = QPixmap(32, 32)
-    tile.fill(QColor(150, 150, 150))
-    painter = QPainter(tile)
-    painter.fillRect(0, 0, 16, 16, QColor(105, 105, 105))
-    painter.fillRect(16, 16, 16, 16, QColor(105, 105, 105))
-    painter.end()
-    return QBrush(tile)
-
-
-class ImageView(QGraphicsView):
-    """Zoomable, pannable view with drag-out tools for crop/annotate/redact."""
-
-    region_picked = Signal(str, dict)  # tool, rect {x,y,width,height}
-    line_picked = Signal(str, dict)  # tool, {start: point, end: point}
-    point_picked = Signal(str, dict)  # tool, point {x,y}
-    path_picked = Signal(str, list)  # tool, [point, ...]
-    tool_finished = Signal()  # one-shot tool done or Esc — toolbar resets
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._scene = QGraphicsScene(self)
-        self._item = QGraphicsPixmapItem()
-        self._item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
-        self._scene.addItem(self._item)
-        self.setScene(self._scene)
-        self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
-        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
-        self.setBackgroundBrush(QColor(42, 44, 48))
-        self._fit_pending = True
-        self._tool: str | None = None
-        self._drag_start: QPointF | None = None
-        self._preview = None
-        self._path_points: list[QPointF] = []
-        self._preview_pen = QPen(QColor("#26C6DA"), 0, Qt.PenStyle.DashLine)
-        self._proposal_items: list = []
-
-    # ---- AI proposal overlay ---------------------------------------------------
-
-    def show_proposal_rects(self, rects: list[dict]) -> None:
-        """Dashed orange outlines showing where an AI plan would act."""
-        self.clear_proposal()
-        pen = QPen(QColor("#FF9800"), 0, Qt.PenStyle.DashLine)
-        for rect in rects:
-            item = QGraphicsRectItem(rect["x"], rect["y"], rect["width"], rect["height"])
-            item.setPen(pen)
-            self._scene.addItem(item)
-            self._proposal_items.append(item)
-
-    def clear_proposal(self) -> None:
-        for item in self._proposal_items:
-            self._scene.removeItem(item)
-        self._proposal_items = []
-
-    # ---- pixmap / zoom --------------------------------------------------------
-
-    def set_pixmap(self, pixmap: QPixmap, refit: bool = True) -> None:
-        self._item.setPixmap(pixmap)
-        self._scene.setSceneRect(self._item.boundingRect())
-        if refit:
-            self.fit()
-
-    def pixmap(self) -> QPixmap:
-        return self._item.pixmap()
-
-    def fit(self) -> None:
-        if not self._item.pixmap().isNull():
-            self.fitInView(self._item, Qt.AspectRatioMode.KeepAspectRatio)
-        self._fit_pending = True
-
-    def actual_size(self) -> None:
-        self.resetTransform()
-        self._fit_pending = False
-
-    def zoom(self, factor: float) -> None:
-        self.scale(factor, factor)
-        self._fit_pending = False
-
-    def set_background_style(self, style: str) -> None:
-        if style == "light":
-            self.setBackgroundBrush(QColor(238, 238, 238))
-        elif style == "dark":
-            self.setBackgroundBrush(QColor(42, 44, 48))
-        else:
-            self.setBackgroundBrush(_checkerboard_brush())
-
-    # ---- tools ----------------------------------------------------------------
-
-    def set_tool(self, tool: str | None) -> None:
-        self._cancel_drag()
-        self._tool = tool
-        if tool:
-            self.setDragMode(QGraphicsView.DragMode.NoDrag)
-            self.viewport().setCursor(Qt.CursorShape.CrossCursor)
-        else:
-            self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
-            self.viewport().unsetCursor()
-
-    def _cancel_drag(self) -> None:
-        if self._preview is not None:
-            self._scene.removeItem(self._preview)
-            self._preview = None
-        self._drag_start = None
-        self._path_points = []
-
-    def _clamped(self, scene_point: QPointF) -> QPointF:
-        rect = self._scene.sceneRect()
-        return QPointF(
-            min(max(scene_point.x(), 0.0), rect.width()),
-            min(max(scene_point.y(), 0.0), rect.height()),
-        )
-
-    def keyPressEvent(self, event) -> None:  # noqa: N802 — Qt naming
-        if event.key() == Qt.Key.Key_Escape and self._tool:
-            self.set_tool(None)
-            self.tool_finished.emit()
-            return
-        super().keyPressEvent(event)
-
-    def mousePressEvent(self, event) -> None:  # noqa: N802 — Qt naming
-        if not self._tool or event.button() != Qt.MouseButton.LeftButton:
-            super().mousePressEvent(event)
-            return
-        point = self._clamped(self.mapToScene(event.position().toPoint()))
-        if self._tool == "text":
-            self.point_picked.emit("text", {"x": int(point.x()), "y": int(point.y())})
-            return
-        self._drag_start = point
-        if self._tool in RECT_TOOLS:
-            self._preview = QGraphicsRectItem()
-            self._preview.setPen(self._preview_pen)
-        elif self._tool == "arrow":
-            self._preview = QGraphicsLineItem()
-            self._preview.setPen(self._preview_pen)
-        elif self._tool == "freehand":
-            self._path_points = [point]
-            self._preview = QGraphicsPathItem()
-            self._preview.setPen(self._preview_pen)
-        if self._preview is not None:
-            self._scene.addItem(self._preview)
-
-    def mouseMoveEvent(self, event) -> None:  # noqa: N802 — Qt naming
-        if self._drag_start is None or self._preview is None:
-            super().mouseMoveEvent(event)
-            return
-        point = self._clamped(self.mapToScene(event.position().toPoint()))
-        if self._tool in RECT_TOOLS:
-            x = min(self._drag_start.x(), point.x())
-            y = min(self._drag_start.y(), point.y())
-            self._preview.setRect(x, y, abs(point.x() - self._drag_start.x()), abs(point.y() - self._drag_start.y()))
-        elif self._tool == "arrow":
-            self._preview.setLine(self._drag_start.x(), self._drag_start.y(), point.x(), point.y())
-        elif self._tool == "freehand":
-            last = self._path_points[-1]
-            if (point - last).manhattanLength() >= 2:
-                self._path_points.append(point)
-                path = QPainterPath(self._path_points[0])
-                for p in self._path_points[1:]:
-                    path.lineTo(p)
-                self._preview.setPath(path)
-
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 — Qt naming
-        if self._drag_start is None:
-            super().mouseReleaseEvent(event)
-            return
-        tool = self._tool or ""
-        start = self._drag_start
-        end = self._clamped(self.mapToScene(event.position().toPoint()))
-        points = list(self._path_points)
-        self._cancel_drag()
-        if tool in RECT_TOOLS:
-            x, y = int(min(start.x(), end.x())), int(min(start.y(), end.y()))
-            w, h = int(abs(end.x() - start.x())), int(abs(end.y() - start.y()))
-            if w >= 2 and h >= 2:
-                self.region_picked.emit(tool, {"x": x, "y": y, "width": w, "height": h})
-            if tool == "crop":
-                self.set_tool(None)
-                self.tool_finished.emit()
-        elif tool == "arrow":
-            if (end - start).manhattanLength() >= 4:
-                self.line_picked.emit(
-                    tool,
-                    {
-                        "start": {"x": int(start.x()), "y": int(start.y())},
-                        "end": {"x": int(end.x()), "y": int(end.y())},
-                    },
-                )
-        elif tool == "freehand":
-            if len(points) >= 2:
-                self.path_picked.emit(tool, [{"x": int(p.x()), "y": int(p.y())} for p in points])
-
-    def wheelEvent(self, event) -> None:  # noqa: N802 — Qt naming
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            self.zoom(1.25 if event.angleDelta().y() > 0 else 0.8)
-        else:
-            super().wheelEvent(event)
-
-    def resizeEvent(self, event) -> None:  # noqa: N802 — Qt naming
-        super().resizeEvent(event)
-        # Keep fit-to-window behavior on resize until the user zooms manually.
-        if self._fit_pending:
-            self.fit()
-
-
-class ImageTab(QWidget):
-    """One open image: its view plus the per-tab document state."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.view = ImageView()
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.view)
-        self.doc: ImageDocument | None = None
-        self.path = ""
-        self.folder_images: list[str] = []
-        self.compare = False
-
-    @property
-    def empty(self) -> bool:
-        return self.doc is None and not self.path
-
-    @property
-    def dirty(self) -> bool:
-        return self.doc is not None and self.doc.dirty
-
-    def label(self) -> str:
-        star = "*" if self.dirty else ""
-        name = os.path.basename(self.path) if self.path else "Untitled"
-        return f"{star}{name}"
 
 
 class MainWindow(QMainWindow):
@@ -381,10 +95,8 @@ class MainWindow(QMainWindow):
         self.tabs.tabCloseRequested.connect(self._close_tab)
         self.tabs.currentChanged.connect(self._tab_changed)
         self.setCentralWidget(self.tabs)
-        self.resize(1200, 800)
         self.setAcceptDrops(True)
         self._bg_style = "dark"
-        self._color = QColor("#FF3B30")
         self._all_actions: list[tuple[str, QAction]] = []
 
         self.bus = CommandBus()
@@ -422,10 +134,11 @@ class MainWindow(QMainWindow):
             self.bus.register(op, handler)
 
         self._build_tool_strip()
-        self._build_style_bar()
         self._build_menus()
-        self._build_info_dock()
+        self._build_docks()
+        self.status_info = StatusBarInfo(self.statusBar())
         self.statusBar().showMessage("Open an image to get started", 5000)
+        self._restore_ui_state()
         self._update_chrome()
 
     # ---- tab plumbing ----------------------------------------------------------
@@ -459,6 +172,10 @@ class MainWindow(QMainWindow):
         tab.view.point_picked.connect(self._point_picked)
         tab.view.path_picked.connect(self._path_picked)
         tab.view.tool_finished.connect(lambda: self._tool_actions["pan"].setChecked(True))
+        tab.view.cursor_moved.connect(self._cursor_moved)
+        tab.view.view_changed.connect(lambda t=tab: self._view_state_changed(t))
+        for scrollbar in (tab.view.horizontalScrollBar(), tab.view.verticalScrollBar()):
+            scrollbar.valueChanged.connect(lambda _=0, t=tab: self._view_state_changed(t))
         self.tabs.addTab(tab, "Untitled")
         self.tabs.setCurrentWidget(tab)
         return tab
@@ -477,7 +194,7 @@ class MainWindow(QMainWindow):
         self.tabs.removeTab(index)
         tab.deleteLater()
         self._update_chrome()
-        self._update_info()
+        self._sync_panels()
 
     def _close_current_tab(self) -> None:
         if self.tabs.count():
@@ -496,14 +213,18 @@ class MainWindow(QMainWindow):
             self.compare_action.setChecked(tab.compare)
         self.statusBar().clearMessage()
         self._update_chrome()
-        self._update_info()
+        self._sync_panels()
 
     # ---- UI construction -------------------------------------------------------
 
-    def _action(self, menu, text: str, shortcut: str | None, slot, checkable: bool = False) -> QAction:
+    def _action(
+        self, menu, text: str, shortcut: str | None, slot, checkable: bool = False, icon: str | None = None
+    ) -> QAction:
         act = QAction(text, self)
         if shortcut:
             act.setShortcut(QKeySequence(shortcut))
+        if icon:
+            act.setIcon(icons.icon(icon))
         act.setCheckable(checkable)
         act.triggered.connect(slot)
         menu.addAction(act)
@@ -515,13 +236,13 @@ class MainWindow(QMainWindow):
         cmd = lambda c: lambda: self._run(c)  # noqa: E731 — tiny command-builder lambdas
 
         file_menu = self.menuBar().addMenu("&File")
-        self._action(file_menu, "&New…", "Ctrl+N", self._new_image_dialog)
-        self._action(file_menu, "&Open…", "Ctrl+O", self._pick_files)
+        self._action(file_menu, "&New…", "Ctrl+N", self._new_image_dialog, icon="new")
+        self._action(file_menu, "&Open…", "Ctrl+O", self._pick_files, icon="open")
         self._action(file_menu, "&Close tab", "Ctrl+W", self._close_current_tab)
         file_menu.addSeparator()
-        self._action(file_menu, "&Save edited copy", "Ctrl+S", cmd({"op": "save"}))
-        self._action(file_menu, "Save &As…", "Ctrl+Shift+S", self._save_as_dialog)
-        self._action(file_menu, "&Export…", "Ctrl+E", self._export_dialog)
+        self._action(file_menu, "&Save edited copy", "Ctrl+S", cmd({"op": "save"}), icon="save")
+        self._action(file_menu, "Save &As…", "Ctrl+Shift+S", self._save_as_dialog, icon="save-as")
+        self._action(file_menu, "&Export…", "Ctrl+E", self._export_dialog, icon="export")
         assets = file_menu.addMenu("&Web assets")
         for label, preset in PRESETS:
             self._action(assets, label, None, self._preset_runner(preset))
@@ -529,43 +250,47 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         self._action(file_menu, "&Rename…", "F2", self._rename_dialog)
         self._action(file_menu, "&Move to folder…", None, self._move_dialog)
-        self._action(file_menu, "&Delete (to trash)", "Del", cmd({"op": "delete_file"}))
-        self._action(file_menu, "Open containing &folder", None, cmd({"op": "open_containing_folder"}))
+        self._action(file_menu, "&Delete (to trash)", "Del", cmd({"op": "delete_file"}), icon="trash")
+        self._action(file_menu, "Open containing &folder", None, cmd({"op": "open_containing_folder"}), icon="folder")
         file_menu.addSeparator()
         self._action(file_menu, "&Quit", "Ctrl+Q", self.close)
 
         edit_menu = self.menuBar().addMenu("&Edit")
-        self._action(edit_menu, "&Undo", "Ctrl+Z", cmd({"op": "undo"}))
-        self._action(edit_menu, "&Redo", "Ctrl+Shift+Z", cmd({"op": "redo"}))
+        self._action(edit_menu, "&Undo", "Ctrl+Z", cmd({"op": "undo"}), icon="undo")
+        self._action(edit_menu, "&Redo", "Ctrl+Shift+Z", cmd({"op": "redo"}), icon="redo")
         edit_menu.addSeparator()
-        self._action(edit_menu, "&Copy image", "Ctrl+C", cmd({"op": "copy_image"}))
+        self._action(edit_menu, "&Copy image", "Ctrl+C", cmd({"op": "copy_image"}), icon="copy")
         self._action(edit_menu, "Copy file &path", "Ctrl+Shift+C", cmd({"op": "copy_path"}))
-        self._action(edit_menu, "Paste as &new image", "Ctrl+V", cmd({"op": "paste", "mode": "new_image"}))
+        self._action(
+            edit_menu, "Paste as &new image", "Ctrl+V", cmd({"op": "paste", "mode": "new_image"}), icon="paste"
+        )
         self._action(edit_menu, "Paste onto image", "Ctrl+Shift+V", self._paste_onto)
         edit_menu.addSeparator()
-        self._action(edit_menu, "Rotate &clockwise", "R", cmd({"op": "rotate", "degrees": 90}))
-        self._action(edit_menu, "Rotate counter-clock&wise", "Shift+R", cmd({"op": "rotate", "degrees": -90}))
+        self._action(edit_menu, "Rotate &clockwise", "R", cmd({"op": "rotate", "degrees": 90}), icon="rotate-cw")
+        self._action(
+            edit_menu, "Rotate counter-clock&wise", "Shift+R", cmd({"op": "rotate", "degrees": -90}), icon="rotate-ccw"
+        )
         self._action(edit_menu, "Rotate &180°", None, cmd({"op": "rotate", "degrees": 180}))
-        self._action(edit_menu, "Flip &horizontal", "H", cmd({"op": "flip", "direction": "horizontal"}))
-        self._action(edit_menu, "Flip &vertical", "V", cmd({"op": "flip", "direction": "vertical"}))
+        self._action(edit_menu, "Flip &horizontal", "H", cmd({"op": "flip", "direction": "horizontal"}), icon="flip-h")
+        self._action(edit_menu, "Flip &vertical", "V", cmd({"op": "flip", "direction": "vertical"}), icon="flip-v")
         edit_menu.addSeparator()
-        self._action(edit_menu, "Resize &image…", "Ctrl+R", self._resize_image_dialog)
+        self._action(edit_menu, "Resize &image…", "Ctrl+R", self._resize_image_dialog, icon="resize")
         self._action(edit_menu, "Resize canva&s…", None, self._resize_canvas_dialog)
 
         view_menu = self.menuBar().addMenu("&View")
-        self._action(view_menu, "Zoom &in", "Ctrl++", cmd({"op": "zoom", "mode": "in"}))
-        self._action(view_menu, "Zoom &out", "Ctrl+-", cmd({"op": "zoom", "mode": "out"}))
-        self._action(view_menu, "&Fit to window", "Ctrl+0", cmd({"op": "zoom", "mode": "fit"}))
-        self._action(view_menu, "&Actual size", "Ctrl+1", cmd({"op": "zoom", "mode": "actual"}))
-        self._action(view_menu, "F&ullscreen", "F11", cmd({"op": "fullscreen"}))
+        self._action(view_menu, "Zoom &in", "Ctrl++", cmd({"op": "zoom", "mode": "in"}), icon="zoom-in")
+        self._action(view_menu, "Zoom &out", "Ctrl+-", cmd({"op": "zoom", "mode": "out"}), icon="zoom-out")
+        self._action(view_menu, "&Fit to window", "Ctrl+0", cmd({"op": "zoom", "mode": "fit"}), icon="zoom-fit")
+        self._action(view_menu, "&Actual size", "Ctrl+1", cmd({"op": "zoom", "mode": "actual"}), icon="zoom-actual")
+        self._action(view_menu, "F&ullscreen", "F11", cmd({"op": "fullscreen"}), icon="fullscreen")
         view_menu.addSeparator()
         background = view_menu.addMenu("&Background")
         for style in ("light", "dark", "checkerboard"):
             self._action(background, style.capitalize(), None, cmd({"op": "set_background", "style": style}))
         self.compare_action = self._action(
-            view_menu, "C&ompare with original", "O", self._toggle_compare, checkable=True
+            view_menu, "C&ompare with original", "O", self._toggle_compare, checkable=True, icon="compare"
         )
-        self.info_action = self._action(view_menu, "&Info panel", "I", self._toggle_info, checkable=True)
+        self._panels_menu = view_menu.addMenu("&Panels")
         view_menu.addSeparator()
         self._action(view_menu, "&Next image", "Right", cmd({"op": "navigate", "direction": "next"}))
         self._action(view_menu, "&Previous image", "Left", cmd({"op": "navigate", "direction": "previous"}))
@@ -575,22 +300,28 @@ class MainWindow(QMainWindow):
         self._action(view_menu, "Command &palette…", "Ctrl+K", self._show_palette)
 
         ai_menu = self.menuBar().addMenu("A&I")
-        self._action(ai_menu, "AI &command…", "Ctrl+Space", self._show_ai_box)
+        self._action(ai_menu, "AI &command…", "Ctrl+Space", self._show_ai_box, icon="sparkle")
         self._action(ai_menu, "AI &settings…", None, lambda: AISettingsDialog(self).exec())
 
     def _build_tool_strip(self) -> None:
         bar = self.addToolBar("Tools")
+        bar.setObjectName("toolstrip")
         self.addToolBar(Qt.ToolBarArea.LeftToolBarArea, bar)
         bar.setMovable(False)
+        bar.setIconSize(QSize(22, 22))
+        bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         self._tool_group = QActionGroup(self)
         self._tool_group.setExclusive(True)
         self._tool_actions: dict[str, QAction] = {}
 
-        def tool(text: str, key: str | None, name: str | None) -> QAction:
-            act = QAction(text, self)
+        def tool(text: str, key: str | None, name: str | None, icon: str) -> QAction:
+            act = QAction(icons.icon(icon), text, self)
             act.setCheckable(True)
             if key:
                 act.setShortcut(QKeySequence(key))
+                act.setToolTip(f"{text} ({key})")
+            else:
+                act.setToolTip(text)
             act.triggered.connect(lambda: self._select_tool(name))
             self._tool_group.addAction(act)
             bar.addAction(act)
@@ -598,53 +329,72 @@ class MainWindow(QMainWindow):
             self._all_actions.append((f"Tool › {text}", act))
             return act
 
-        tool("Pan", "Esc", None).setChecked(True)
-        tool("Crop", "C", "crop")
+        tool("Pan", "Esc", None, "pan").setChecked(True)
+        tool("Crop", "C", "crop", "crop")
         bar.addSeparator()
-        tool("Rect", "1", "rect")
-        tool("Arrow", "2", "arrow")
-        tool("Text", "3", "text")
-        tool("Highlight", "4", "highlight")
-        tool("Draw", "5", "freehand")
+        tool("Rect", "1", "rect", "rect")
+        tool("Arrow", "2", "arrow", "arrow")
+        tool("Text", "3", "text", "text")
+        tool("Highlight", "4", "highlight", "highlight")
+        tool("Draw", "5", "freehand", "draw")
         bar.addSeparator()
-        tool("Blur", "6", "blur")
-        tool("Redact", "7", "redact")
-        tool("Pixelate", "8", "pixelate")
+        tool("Blur", "6", "blur", "blur")
+        tool("Redact", "7", "redact", "redact")
+        tool("Pixelate", "8", "pixelate", "pixelate")
 
-    def _build_style_bar(self) -> None:
-        bar = self.addToolBar("Style")
-        bar.setMovable(False)
+    # ---- docks -------------------------------------------------------------------
 
-        self._color_button = QToolButton()
-        self._color_button.setText("Color")
-        self._color_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self._color_button.setToolTip("Color used by the annotation tools")
-        self._color_button.clicked.connect(self._pick_color)
-        self._update_color_button()
-        bar.addWidget(self._color_button)
+    def _add_dock(
+        self, object_name: str, title: str, widget, area: Qt.DockWidgetArea, shortcut: str | None = None
+    ) -> QDockWidget:
+        dock = QDockWidget(title, self)
+        dock.setObjectName(object_name)
+        dock.setWidget(widget)
+        self.addDockWidget(area, dock)
+        act = dock.toggleViewAction()
+        if shortcut:
+            act.setShortcut(QKeySequence(shortcut))
+        self._panels_menu.addAction(act)
+        self._all_actions.append((f"View › {title} panel", act))
+        dock.visibilityChanged.connect(self._dock_shown)
+        return dock
 
-        bar.addWidget(QLabel("  Line width "))
-        self._width_spin = QSpinBox(minimum=1, maximum=24, value=4)
-        self._width_spin.setSuffix(" px")
-        self._width_spin.setToolTip("Stroke width for rectangles, arrows, and drawing")
-        bar.addWidget(self._width_spin)
-
-        bar.addWidget(QLabel("  Text size "))
-        self._font_spin = QSpinBox(minimum=8, maximum=96, value=24)
-        self._font_spin.setSuffix(" pt")
-        self._font_spin.setToolTip("Font size for the Text tool")
-        bar.addWidget(self._font_spin)
-
-    def _build_info_dock(self) -> None:
-        self._info_dock = QDockWidget("Info", self)
-        self._info_dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetClosable)
-        widget = QWidget()
-        self._info_form = QFormLayout(widget)
-        self._info_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
-        self._info_dock.setWidget(widget)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self._info_dock)
+    def _build_docks(self) -> None:
+        right = Qt.DockWidgetArea.RightDockWidgetArea
+        self.materials_panel = MaterialsPanel()
+        self._materials_dock = self._add_dock("materials", "Materials", self.materials_panel, right, "F7")
+        self.history_panel = HistoryPanel()
+        self.history_panel.revert_requested.connect(self._history_revert)
+        self._history_dock = self._add_dock("history", "History", self.history_panel, right, "F6")
+        self.info_panel = InfoPanel()
+        self._info_dock = self._add_dock("info", "Info", self.info_panel, right, "I")
+        self.navigator_panel = NavigatorPanel()
+        self.navigator_panel.pan_requested.connect(self._navigator_pan)
+        self._navigator_dock = self._add_dock("navigator", "Navigator", self.navigator_panel, right, "F8")
+        self.thumb_panel = ThumbStripPanel()
+        self.thumb_panel.activated.connect(self._thumb_activated)
+        self._thumb_dock = self._add_dock(
+            "thumbstrip", "Thumbnails", self.thumb_panel, Qt.DockWidgetArea.BottomDockWidgetArea, "F9"
+        )
+        # First-run layout: Materials/History/Info tabbed on the right,
+        # Navigator below them, thumbnails along the bottom, Info hidden.
+        self.tabifyDockWidget(self._materials_dock, self._history_dock)
+        self.tabifyDockWidget(self._history_dock, self._info_dock)
         self._info_dock.hide()
-        self._info_dock.visibilityChanged.connect(lambda visible: self.info_action.setChecked(visible))
+        self._materials_dock.raise_()
+
+    def _dock_shown(self, visible: bool) -> None:
+        if visible:
+            self._sync_panels()
+
+    def _restore_ui_state(self) -> None:
+        settings = QSettings()
+        geometry = settings.value("ui/geometry")
+        if geometry is None or not self.restoreGeometry(geometry):
+            self.resize(1200, 800)
+        state = settings.value("ui/state")
+        if state is not None:
+            self.restoreState(state, 1)
 
     # ---- toolbar plumbing -------------------------------------------------------
 
@@ -659,22 +409,8 @@ class MainWindow(QMainWindow):
         else:
             self.statusBar().clearMessage()
 
-    def _pick_color(self) -> None:
-        color = QColorDialog.getColor(self._color, self, "Annotation color")
-        if color.isValid():
-            self._color = color
-            self._update_color_button()
-
-    def _update_color_button(self) -> None:
-        swatch = QPixmap(18, 18)
-        swatch.fill(self._color)
-        self._color_button.setIcon(swatch)
-
-    def _hex(self, alpha: int | None = None) -> str:
-        base = f"#{self._color.red():02X}{self._color.green():02X}{self._color.blue():02X}"
-        return f"{base}{alpha:02X}" if alpha is not None else base
-
     def _region_picked(self, tool: str, rect: dict) -> None:
+        materials = self.materials_panel
         commands = {
             "crop": {"op": "crop", "rect": rect},
             "rect": {
@@ -682,18 +418,24 @@ class MainWindow(QMainWindow):
                 "shape": {
                     "kind": "rect",
                     "rect": rect,
-                    "stroke_color": self._hex(),
-                    "stroke_width": self._width_spin.value(),
+                    "stroke_color": materials.hex(),
+                    "stroke_width": materials.line_width(),
                 },
             },
-            "highlight": {"op": "annotate", "shape": {"kind": "highlight", "rect": rect, "color": self._hex(0x66)}},
+            "highlight": {
+                "op": "annotate",
+                "shape": {"kind": "highlight", "rect": rect, "color": materials.hex(0x66)},
+            },
             "blur": {"op": "blur_region", "rect": rect, "radius": 12},
             "redact": {"op": "redact_region", "rect": rect, "style": "solid"},
             "pixelate": {"op": "redact_region", "rect": rect, "style": "pixelate"},
         }
         self._run(commands[tool])
+        if tool in ("rect", "highlight"):
+            materials.remember(materials.hex())
 
     def _line_picked(self, tool: str, line: dict) -> None:
+        materials = self.materials_panel
         self._run(
             {
                 "op": "annotate",
@@ -701,13 +443,15 @@ class MainWindow(QMainWindow):
                     "kind": "arrow",
                     "start": line["start"],
                     "end": line["end"],
-                    "color": self._hex(),
-                    "width": self._width_spin.value(),
+                    "color": materials.hex(),
+                    "width": materials.line_width(),
                 },
             }
         )
+        materials.remember(materials.hex())
 
     def _point_picked(self, tool: str, point: dict) -> None:
+        materials = self.materials_panel
         text, ok = QInputDialog.getText(self, "Add text", "Text:")
         if ok and text.strip():
             self._run(
@@ -717,24 +461,27 @@ class MainWindow(QMainWindow):
                         "kind": "text",
                         "position": point,
                         "text": text,
-                        "font_size": self._font_spin.value(),
-                        "color": self._hex(),
+                        "font_size": materials.font_size(),
+                        "color": materials.hex(),
                     },
                 }
             )
+            materials.remember(materials.hex())
 
     def _path_picked(self, tool: str, points: list) -> None:
+        materials = self.materials_panel
         self._run(
             {
                 "op": "annotate",
                 "shape": {
                     "kind": "freehand",
                     "points": points,
-                    "color": self._hex(),
-                    "width": self._width_spin.value(),
+                    "color": materials.hex(),
+                    "width": materials.line_width(),
                 },
             }
         )
+        materials.remember(materials.hex())
 
     # ---- command plumbing -------------------------------------------------------
 
@@ -787,7 +534,7 @@ class MainWindow(QMainWindow):
         path = export_mod.export_image(
             doc.image, command["path"], command["format"], quality=command.get("quality"), max_kb=command.get("max_kb")
         )
-        self.statusBar().showMessage(f"Exported {os.path.basename(path)} ({_human_size(os.path.getsize(path))})", 7000)
+        self.statusBar().showMessage(f"Exported {os.path.basename(path)} ({human_size(os.path.getsize(path))})", 7000)
 
     def _h_export_preset(self, command: dict) -> None:
         doc = self._require_doc()
@@ -812,9 +559,7 @@ class MainWindow(QMainWindow):
 
     def _h_copy_image(self, command: dict) -> None:
         doc = self._require_doc()
-        qimage = QImage()
-        qimage.loadFromData(_pil_png_bytes(doc.image), "PNG")
-        QApplication.clipboard().setImage(qimage)
+        QApplication.clipboard().setImage(pil_to_qimage(doc.image))
         self.statusBar().showMessage("Image copied to clipboard", 4000)
 
     def _h_copy_path(self, command: dict) -> None:
@@ -862,7 +607,7 @@ class MainWindow(QMainWindow):
             tab.doc.path = new_path
         self._scan_folder(tab)
         self._update_chrome()
-        self._update_info()
+        self._sync_panels()
 
     def _h_move_file(self, command: dict) -> None:
         tab = self._require_tab()
@@ -876,7 +621,7 @@ class MainWindow(QMainWindow):
             tab.doc.path = new_path
         self._scan_folder(tab)
         self._update_chrome()
-        self._update_info()
+        self._sync_panels()
         self.statusBar().showMessage(f"Moved to {destination}", 5000)
 
     def _h_delete_file(self, command: dict) -> None:
@@ -916,7 +661,7 @@ class MainWindow(QMainWindow):
 
     def _h_navigate(self, command: dict) -> None:
         tab = self._require_tab()
-        if not tab.folder_images or tab.path not in tab.folder_images or not self._confirm_discard(tab):
+        if not tab.folder_images or tab.path not in tab.folder_images:
             return
         index = tab.folder_images.index(tab.path)
         target = {
@@ -925,7 +670,14 @@ class MainWindow(QMainWindow):
             "first": 0,
             "last": len(tab.folder_images) - 1,
         }[command["direction"]]
-        self._open_into(tab, tab.folder_images[target])
+        self._navigate_to_path(tab, tab.folder_images[target])
+
+    def _navigate_to_path(self, tab: ImageTab, path: str) -> None:
+        """Replace the tab's image (folder navigation — not an edit)."""
+        if path == tab.path or not self._confirm_discard(tab):
+            self._sync_panels()  # snap the thumbnail highlight back
+            return
+        self._open_into(tab, path)
 
     def _h_zoom(self, command: dict) -> None:
         view = self._require_tab().view
@@ -955,8 +707,8 @@ class MainWindow(QMainWindow):
         doc = self._require_doc()
         tab.compare = command.get("enabled", not tab.compare)
         self.compare_action.setChecked(tab.compare)
-        shown = doc._original if tab.compare else doc.image
-        tab.view.set_pixmap(_pixmap_from_pil(shown), refit=False)
+        shown = doc.original if tab.compare else doc.image
+        tab.view.set_pixmap(pil_to_qpixmap(shown), refit=False)
         self.statusBar().showMessage("Showing original" if tab.compare else "Showing edited", 3000)
 
     def _toggle_compare(self) -> None:
@@ -1119,10 +871,67 @@ class MainWindow(QMainWindow):
         except OSError as error:
             self.statusBar().showMessage(f"File error: {error}", 6000)
 
-    def _toggle_info(self) -> None:
-        self._info_dock.setVisible(self.info_action.isChecked())
+    # ---- panel sync ----------------------------------------------------------------
+
+    def _sync_panels(self) -> None:
+        """Bring every visible panel in line with the active tab."""
+        tab = self._current()
+        self.status_info.set_document(tab)
+        self.status_info.set_zoom(tab.view.zoom_factor() if tab is not None else 0.0)
         if self._info_dock.isVisible():
-            self._update_info()
+            self.info_panel.update_for(tab)
+        if self._history_dock.isVisible():
+            self.history_panel.update_for(tab.doc if tab is not None else None, ai.describe_command)
+        if self._thumb_dock.isVisible():
+            if tab is not None and tab.folder_images:
+                self.thumb_panel.set_folder(tab.folder_images, tab.path)
+            else:
+                self.thumb_panel.set_folder([], "")
+        self._update_navigator()
+
+    def _update_navigator(self) -> None:
+        if not self._navigator_dock.isVisible():
+            return
+        tab = self._current()
+        if tab is None or tab.view.pixmap().isNull():
+            self.navigator_panel.clear()
+            return
+        view = tab.view
+        self.navigator_panel.set_source(view.pixmap())
+        self.navigator_panel.set_viewport(view.mapToScene(view.viewport().rect()).boundingRect())
+
+    def _view_state_changed(self, tab: ImageTab) -> None:
+        if tab is not self._current():
+            return
+        self.status_info.set_zoom(tab.view.zoom_factor())
+        self._update_navigator()
+
+    def _cursor_moved(self, x: int, y: int) -> None:
+        tab = self._current()
+        if tab is not None and self.sender() is tab.view:
+            self.status_info.set_cursor(x, y)
+
+    def _navigator_pan(self, point) -> None:
+        tab = self._current()
+        if tab is not None:
+            tab.view.centerOn(point)
+
+    def _history_revert(self, target: int) -> None:
+        tab = self._current()
+        if tab is None or tab.doc is None:
+            return
+        current = len(tab.doc.ops)
+        if target < current:
+            self._run({"op": "undo", "steps": current - target})
+        elif target > current:
+            self._run({"op": "redo", "steps": target - current})
+
+    def _thumb_activated(self, path: str) -> None:
+        tab = self._current()
+        if tab is None:
+            self._run({"op": "open", "path": path})
+            return
+        self._navigate_to_path(tab, path)
 
     # ---- document/view glue ---------------------------------------------------------
 
@@ -1151,13 +960,13 @@ class MainWindow(QMainWindow):
         tab.path = os.path.abspath(path) if path else ""
         tab.compare = False
         if doc is not None:
-            pixmap = _pixmap_from_pil(doc.image)
+            pixmap = pil_to_qpixmap(doc.image)
         tab.view.set_pixmap(pixmap)
         self._scan_folder(tab)
         if tab is self._current():
             self.compare_action.setChecked(False)
         self._update_chrome()
-        self._update_info()
+        self._sync_panels()
 
     def _refresh(self, refit: bool = True) -> None:
         tab = self._current()
@@ -1165,9 +974,9 @@ class MainWindow(QMainWindow):
             return
         tab.compare = False
         self.compare_action.setChecked(False)
-        tab.view.set_pixmap(_pixmap_from_pil(tab.doc.image), refit=refit)
+        tab.view.set_pixmap(pil_to_qpixmap(tab.doc.image), refit=refit)
         self._update_chrome()
-        self._update_info()
+        self._sync_panels()
 
     def _confirm_discard(self, tab: ImageTab) -> bool:
         if not tab.dirty:
@@ -1205,44 +1014,6 @@ class MainWindow(QMainWindow):
         dims = f"  —  {pixmap.width()}x{pixmap.height()}" if not pixmap.isNull() else ""
         self.setWindowTitle(f"{tab.label()}{dims}{position}  —  {suffix}")
 
-    def _update_info(self) -> None:
-        if not self._info_dock.isVisible():
-            return
-        while self._info_form.rowCount():
-            self._info_form.removeRow(0)
-        tab = self._current()
-        if tab is None:
-            return
-
-        def row(label: str, value: str) -> None:
-            value_label = QLabel(value)
-            value_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            self._info_form.addRow(f"{label}:", value_label)
-
-        if tab.path:
-            row("Name", os.path.basename(tab.path))
-            row("Folder", os.path.dirname(tab.path))
-            try:
-                stat = os.stat(tab.path)
-                row("Size", _human_size(stat.st_size))
-                row("Modified", datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M"))
-            except OSError:
-                pass
-        if tab.doc is not None:
-            row("Dimensions", f"{tab.doc.image.width} x {tab.doc.image.height}")
-            row("Mode", tab.doc.image.mode)
-            row("Edits", str(len(tab.doc.ops)))
-            exif = tab.doc._original.getexif()
-            merged = dict(exif)
-            try:
-                merged.update(exif.get_ifd(0x8769))
-            except KeyError:
-                pass
-            for tag_id, value in merged.items():
-                name = ExifTags.TAGS.get(tag_id, "")
-                if name in EXIF_FIELDS:
-                    row(name, str(value)[:60])
-
     # ---- drag & drop ---------------------------------------------------------------
 
     def dragEnterEvent(self, event) -> None:  # noqa: N802 — Qt naming
@@ -1266,4 +1037,7 @@ class MainWindow(QMainWindow):
             if answer != QMessageBox.StandardButton.Discard:
                 event.ignore()
                 return
+        settings = QSettings()
+        settings.setValue("ui/geometry", self.saveGeometry())
+        settings.setValue("ui/state", self.saveState(1))
         event.accept()

@@ -246,3 +246,19 @@ def test_save_is_non_destructive(doc: ImageDocument, tmp_path) -> None:
     assert open(doc.path, "rb").read() == original_bytes
     with Image.open(saved) as edited:
         assert edited.size == (10, 10)
+
+
+def test_original_is_untouched_baseline(doc: ImageDocument) -> None:
+    doc.apply({"op": "flip", "direction": "horizontal"})
+    assert doc.original.getpixel((0, 0)) == BLUE  # baseline unchanged
+    assert doc.image.getpixel((99, 0)) == BLUE  # edited image flipped
+
+
+def test_redo_ops_lists_undone_in_replay_order(doc: ImageDocument) -> None:
+    doc.apply({"op": "crop", "rect": {"x": 0, "y": 0, "width": 50, "height": 30}})
+    doc.apply({"op": "flip", "direction": "horizontal"})
+    assert doc.redo_ops == []
+    doc.undo(2)
+    assert [op["op"] for op in doc.redo_ops] == ["crop", "flip"]
+    doc.redo()
+    assert [op["op"] for op in doc.redo_ops] == ["flip"]

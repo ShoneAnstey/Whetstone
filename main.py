@@ -19,6 +19,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication
 
+from theme import apply_theme
 from version import __version__, version_line
 from viewer import MainWindow
 
@@ -87,6 +88,7 @@ def main() -> int:
         return 0
 
     app = QApplication(sys.argv)
+    apply_theme(app)
     app.setApplicationName("Whetstone")
     app.setApplicationDisplayName("Whetstone")
     app.setApplicationVersion(__version__)

@@ -21,6 +21,7 @@ from typing import Any
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from commands import CommandError
+from export import flatten_to_white
 
 _FILTERS = {
     "lanczos": Image.Resampling.LANCZOS,
@@ -85,6 +86,16 @@ class ImageDocument:
         return self._image
 
     @property
+    def original(self) -> Image.Image:
+        """The baseline pixels the op log replays from (treat as read-only)."""
+        return self._original
+
+    @property
+    def redo_ops(self) -> list[dict[str, Any]]:
+        """Undone ops, in forward (replay) order."""
+        return list(reversed(self._redo))
+
+    @property
     def dirty(self) -> bool:
         """True when there is work that has not been written to disk."""
         return len(self.ops) != self._saved_at
@@ -136,7 +147,7 @@ class ImageDocument:
         image = self._image
         ext = os.path.splitext(self.path)[1].lower()
         if ext in (".jpg", ".jpeg", ".bmp") and image.mode == "RGBA":
-            image = _flatten_to_white(image)
+            image = flatten_to_white(image)
         image.save(self.path)
         # The edited state is now the baseline: restart the log from it.
         self._original = self._image
@@ -214,12 +225,6 @@ def _op_resize_canvas(image: Image.Image, command: dict[str, Any]) -> Image.Imag
     offset = _anchor_xy(command.get("anchor", "center"), (width, height), source.size)
     canvas.paste(source, offset, source)
     return canvas
-
-
-def _flatten_to_white(image: Image.Image) -> Image.Image:
-    background = Image.new("RGB", image.size, (255, 255, 255))
-    background.paste(image, mask=image.getchannel("A"))
-    return background
 
 
 def _clamped_box(image: Image.Image, rect: dict[str, int]) -> tuple[int, int, int, int]:
