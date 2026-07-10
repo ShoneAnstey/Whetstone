@@ -28,7 +28,9 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QInputDialog,
     QMainWindow,
+    QMenu,
     QMessageBox,
+    QSystemTrayIcon,
     QTabWidget,
 )
 
@@ -38,7 +40,7 @@ import icons
 from ai_box import AICommandDialog, AISettingsDialog
 from canvas import ImageTab
 from commands import CommandBus, CommandError, wrap
-from dialogs import ExportDialog, NewImageDialog, ResizeCanvasDialog, ResizeImageDialog
+from dialogs import AdjustDialog, ExportDialog, NewImageDialog, ResizeCanvasDialog, ResizeImageDialog
 from document import ImageDocument
 from palette import CommandPalette
 from panels.history import HistoryPanel
@@ -47,7 +49,7 @@ from panels.materials import MaterialsPanel
 from panels.navigator import NavigatorPanel
 from panels.thumbstrip import ThumbStripPanel
 from qt_image import pil_to_qimage, pil_to_qpixmap
-from statusbar import StatusBarInfo
+from statusbar import StatusBarInfo, pixel_summary
 from version import version_string
 
 SUPPORTED_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg")
@@ -113,6 +115,12 @@ class MainWindow(QMainWindow):
             "flip": self._h_pixel_op,
             "resize_image": self._h_pixel_op,
             "resize_canvas": self._h_pixel_op,
+            "adjust": self._h_pixel_op,
+            "auto_fix": self._h_pixel_op,
+            "auto_contrast": self._h_pixel_op,
+            "white_balance": self._h_pixel_op,
+            "grayscale": self._h_pixel_op,
+            "invert": self._h_pixel_op,
             "annotate": self._h_pixel_op,
             "blur_region": self._h_pixel_op,
             "redact_region": self._h_pixel_op,
@@ -133,9 +141,12 @@ class MainWindow(QMainWindow):
         }.items():
             self.bus.register(op, handler)
 
+        self._quitting = False
         self._build_tool_strip()
         self._build_menus()
+        self._build_standard_toolbar()
         self._build_docks()
+        self._build_tray()
         self.status_info = StatusBarInfo(self.statusBar())
         self.statusBar().showMessage("Open an image to get started", 5000)
         self._restore_ui_state()
@@ -235,12 +246,15 @@ class MainWindow(QMainWindow):
     def _build_menus(self) -> None:
         cmd = lambda c: lambda: self._run(c)  # noqa: E731 — tiny command-builder lambdas
 
+        std: dict[str, QAction] = {}  # actions mirrored on the standard toolbar
+        self._std_actions = std
+
         file_menu = self.menuBar().addMenu("&File")
-        self._action(file_menu, "&New…", "Ctrl+N", self._new_image_dialog, icon="new")
-        self._action(file_menu, "&Open…", "Ctrl+O", self._pick_files, icon="open")
+        std["new"] = self._action(file_menu, "&New…", "Ctrl+N", self._new_image_dialog, icon="new")
+        std["open"] = self._action(file_menu, "&Open…", "Ctrl+O", self._pick_files, icon="open")
         self._action(file_menu, "&Close tab", "Ctrl+W", self._close_current_tab)
         file_menu.addSeparator()
-        self._action(file_menu, "&Save edited copy", "Ctrl+S", cmd({"op": "save"}), icon="save")
+        std["save"] = self._action(file_menu, "&Save edited copy", "Ctrl+S", cmd({"op": "save"}), icon="save")
         self._action(file_menu, "Save &As…", "Ctrl+Shift+S", self._save_as_dialog, icon="save-as")
         self._action(file_menu, "&Export…", "Ctrl+E", self._export_dialog, icon="export")
         assets = file_menu.addMenu("&Web assets")
@@ -253,21 +267,24 @@ class MainWindow(QMainWindow):
         self._action(file_menu, "&Delete (to trash)", "Del", cmd({"op": "delete_file"}), icon="trash")
         self._action(file_menu, "Open containing &folder", None, cmd({"op": "open_containing_folder"}), icon="folder")
         file_menu.addSeparator()
-        self._action(file_menu, "&Quit", "Ctrl+Q", self.close)
+        self.tray_action = self._action(file_menu, "Keep running in &tray", None, self._toggle_tray, checkable=True)
+        self._action(file_menu, "&Quit", "Ctrl+Q", self._request_quit)
 
         edit_menu = self.menuBar().addMenu("&Edit")
-        self._action(edit_menu, "&Undo", "Ctrl+Z", cmd({"op": "undo"}), icon="undo")
-        self._action(edit_menu, "&Redo", "Ctrl+Shift+Z", cmd({"op": "redo"}), icon="redo")
+        std["undo"] = self._action(edit_menu, "&Undo", "Ctrl+Z", cmd({"op": "undo"}), icon="undo")
+        std["redo"] = self._action(edit_menu, "&Redo", "Ctrl+Shift+Z", cmd({"op": "redo"}), icon="redo")
         edit_menu.addSeparator()
-        self._action(edit_menu, "&Copy image", "Ctrl+C", cmd({"op": "copy_image"}), icon="copy")
+        std["copy"] = self._action(edit_menu, "&Copy image", "Ctrl+C", cmd({"op": "copy_image"}), icon="copy")
         self._action(edit_menu, "Copy file &path", "Ctrl+Shift+C", cmd({"op": "copy_path"}))
-        self._action(
+        std["paste"] = self._action(
             edit_menu, "Paste as &new image", "Ctrl+V", cmd({"op": "paste", "mode": "new_image"}), icon="paste"
         )
         self._action(edit_menu, "Paste onto image", "Ctrl+Shift+V", self._paste_onto)
         edit_menu.addSeparator()
-        self._action(edit_menu, "Rotate &clockwise", "R", cmd({"op": "rotate", "degrees": 90}), icon="rotate-cw")
-        self._action(
+        std["rotate-cw"] = self._action(
+            edit_menu, "Rotate &clockwise", "R", cmd({"op": "rotate", "degrees": 90}), icon="rotate-cw"
+        )
+        std["rotate-ccw"] = self._action(
             edit_menu, "Rotate counter-clock&wise", "Shift+R", cmd({"op": "rotate", "degrees": -90}), icon="rotate-ccw"
         )
         self._action(edit_menu, "Rotate &180°", None, cmd({"op": "rotate", "degrees": 180}))
@@ -277,11 +294,31 @@ class MainWindow(QMainWindow):
         self._action(edit_menu, "Resize &image…", "Ctrl+R", self._resize_image_dialog, icon="resize")
         self._action(edit_menu, "Resize canva&s…", None, self._resize_canvas_dialog)
 
+        adjust_menu = self.menuBar().addMenu("&Adjust")
+        std["auto_fix"] = self._action(
+            adjust_menu, "One-step &photo fix", "Ctrl+L", cmd({"op": "auto_fix"}), icon="wand"
+        )
+        self._action(adjust_menu, "Auto &contrast", None, cmd({"op": "auto_contrast"}), icon="contrast")
+        self._action(adjust_menu, "&White balance", None, cmd({"op": "white_balance"}), icon="sun")
+        adjust_menu.addSeparator()
+        self._action(adjust_menu, "&Adjust colors…", "Ctrl+U", self._adjust_dialog, icon="sliders")
+        adjust_menu.addSeparator()
+        self._action(adjust_menu, "&Grayscale", None, cmd({"op": "grayscale"}), icon="contrast")
+        self._action(adjust_menu, "&Invert colors", None, cmd({"op": "invert"}), icon="invert")
+
         view_menu = self.menuBar().addMenu("&View")
-        self._action(view_menu, "Zoom &in", "Ctrl++", cmd({"op": "zoom", "mode": "in"}), icon="zoom-in")
-        self._action(view_menu, "Zoom &out", "Ctrl+-", cmd({"op": "zoom", "mode": "out"}), icon="zoom-out")
-        self._action(view_menu, "&Fit to window", "Ctrl+0", cmd({"op": "zoom", "mode": "fit"}), icon="zoom-fit")
-        self._action(view_menu, "&Actual size", "Ctrl+1", cmd({"op": "zoom", "mode": "actual"}), icon="zoom-actual")
+        std["zoom-in"] = self._action(
+            view_menu, "Zoom &in", "Ctrl++", cmd({"op": "zoom", "mode": "in"}), icon="zoom-in"
+        )
+        std["zoom-out"] = self._action(
+            view_menu, "Zoom &out", "Ctrl+-", cmd({"op": "zoom", "mode": "out"}), icon="zoom-out"
+        )
+        std["zoom-fit"] = self._action(
+            view_menu, "&Fit to window", "Ctrl+0", cmd({"op": "zoom", "mode": "fit"}), icon="zoom-fit"
+        )
+        std["zoom-actual"] = self._action(
+            view_menu, "&Actual size", "Ctrl+1", cmd({"op": "zoom", "mode": "actual"}), icon="zoom-actual"
+        )
         self._action(view_menu, "F&ullscreen", "F11", cmd({"op": "fullscreen"}), icon="fullscreen")
         view_menu.addSeparator()
         background = view_menu.addMenu("&Background")
@@ -300,8 +337,38 @@ class MainWindow(QMainWindow):
         self._action(view_menu, "Command &palette…", "Ctrl+K", self._show_palette)
 
         ai_menu = self.menuBar().addMenu("A&I")
-        self._action(ai_menu, "AI &command…", "Ctrl+Space", self._show_ai_box, icon="sparkle")
+        std["ai"] = self._action(ai_menu, "AI &command…", "Ctrl+Space", self._show_ai_box, icon="sparkle")
         self._action(ai_menu, "AI &settings…", None, lambda: AISettingsDialog(self).exec())
+
+    def _build_standard_toolbar(self) -> None:
+        """PSP-style icon toolbar under the menubar, mirroring common menu actions."""
+        bar = self.addToolBar("Standard")
+        bar.setObjectName("standard")
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, bar)
+        bar.setMovable(False)
+        bar.setIconSize(QSize(20, 20))
+        bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        groups = (
+            ("new", "open", "save"),
+            ("undo", "redo"),
+            ("copy", "paste"),
+            ("rotate-ccw", "rotate-cw"),
+            ("zoom-out", "zoom-in", "zoom-fit", "zoom-actual"),
+            ("auto_fix", "ai"),
+        )
+        for index, group in enumerate(groups):
+            if index:
+                bar.addSeparator()
+            for name in group:
+                action = self._std_actions[name]
+                action.setToolTip(self._tooltip_with_shortcut(action))
+                bar.addAction(action)
+
+    @staticmethod
+    def _tooltip_with_shortcut(action: QAction) -> str:
+        text = action.text().replace("&", "").replace("…", "")
+        shortcut = action.shortcut().toString()
+        return f"{text} ({shortcut})" if shortcut else text
 
     def _build_tool_strip(self) -> None:
         bar = self.addToolBar("Tools")
@@ -386,6 +453,61 @@ class MainWindow(QMainWindow):
     def _dock_shown(self, visible: bool) -> None:
         if visible:
             self._sync_panels()
+
+    # ---- system tray ---------------------------------------------------------------
+
+    def _build_tray(self) -> None:
+        """Optional close-to-tray: paired with the single-instance socket, a
+        hidden resident window makes every subsequent open effectively instant."""
+        self._tray: QSystemTrayIcon | None = None
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray_action.setEnabled(False)
+            return
+        icon = self.windowIcon()
+        if icon.isNull():
+            icon = icons.icon("image")
+        self._tray = QSystemTrayIcon(icon, self)
+        self._tray.setToolTip("Whetstone")
+        menu = QMenu(self)
+        menu.addAction("Show Whetstone", self._show_from_tray)
+        menu.addSeparator()
+        menu.addAction("Quit", self._request_quit)
+        self._tray.setContextMenu(menu)
+        self._tray.activated.connect(self._tray_activated)
+        self.tray_action.setChecked(QSettings().value("ui/close_to_tray", False, type=bool))
+        self._apply_tray_mode()
+
+    def _tray_enabled(self) -> bool:
+        return self._tray is not None and self.tray_action.isChecked()
+
+    def _toggle_tray(self) -> None:
+        QSettings().setValue("ui/close_to_tray", self.tray_action.isChecked())
+        self._apply_tray_mode()
+
+    def _apply_tray_mode(self) -> None:
+        enabled = self._tray_enabled()
+        if self._tray is not None:
+            self._tray.setVisible(enabled)
+        # With the window hidden in the tray, closing it must not end the app.
+        QApplication.setQuitOnLastWindowClosed(not enabled)
+
+    def _tray_activated(self, reason) -> None:
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self._show_from_tray()
+
+    def _show_from_tray(self) -> None:
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _request_quit(self) -> None:
+        """Really exit, even in tray mode (File > Quit and the tray menu)."""
+        self._quitting = True
+        try:
+            if self.close():  # False when the unsaved-edits prompt is cancelled
+                QApplication.quit()
+        finally:
+            self._quitting = False
 
     def _restore_ui_state(self) -> None:
         settings = QSettings()
@@ -799,6 +921,15 @@ class MainWindow(QMainWindow):
         if destination:
             self._run({"op": "move_file", "destination_dir": destination})
 
+    def _adjust_dialog(self) -> None:
+        tab = self._current()
+        if tab is None or tab.doc is None:
+            self.statusBar().showMessage("no editable image open", 5000)
+            return
+        command = AdjustDialog(self).command()
+        if command:
+            self._run(command)
+
     def _resize_image_dialog(self) -> None:
         tab = self._current()
         if tab is None or tab.doc is None:
@@ -908,8 +1039,17 @@ class MainWindow(QMainWindow):
 
     def _cursor_moved(self, x: int, y: int) -> None:
         tab = self._current()
-        if tab is not None and self.sender() is tab.view:
-            self.status_info.set_cursor(x, y)
+        if tab is None or self.sender() is not tab.view:
+            return
+        self.status_info.set_cursor(x, y)
+        text = None
+        doc = tab.doc
+        if doc is not None:
+            # Sample what is on screen: compare mode displays the original.
+            image = doc.original if tab.compare else doc.image
+            if 0 <= x < image.width and 0 <= y < image.height:
+                text = pixel_summary(image, x, y)
+        self.status_info.set_pixel(text)
 
     def _navigator_pan(self, point) -> None:
         tab = self._current()
@@ -1026,6 +1166,13 @@ class MainWindow(QMainWindow):
                 self._run({"op": "open", "path": url.toLocalFile()})
 
     def closeEvent(self, event) -> None:  # noqa: N802 — Qt naming
+        if self._tray_enabled() and not self._quitting:
+            settings = QSettings()
+            settings.setValue("ui/geometry", self.saveGeometry())
+            settings.setValue("ui/state", self.saveState(1))
+            event.ignore()
+            self.hide()  # open tabs and unsaved edits stay alive in the tray
+            return
         dirty = [self.tabs.widget(i).label().lstrip("*") for i in range(self.tabs.count()) if self.tabs.widget(i).dirty]
         if dirty:
             answer = QMessageBox.question(

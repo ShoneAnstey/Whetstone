@@ -87,6 +87,24 @@ _BODIES = {
     ),
     "fullscreen": '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
     "compare": '<circle cx="12" cy="12" r="9"/><path d="M12 3v18M12 7h5M12 12h9M12 17h5"/>',
+    # adjust
+    "wand": (
+        '<path d="M14 7L3 18l3 3L17 10l-3-3z"/>'
+        '<path d="M15 4V2M15 10V8M11 6H9M21 6h-2M18.5 2.5l-1.4 1.4M18.5 9.5l-1.4-1.4"/>'
+    ),
+    "sliders": (
+        '<path d="M4 6h16M4 12h16M4 18h16"/>'
+        '<circle cx="9" cy="6" r="2.2"/><circle cx="15" cy="12" r="2.2"/><circle cx="7" cy="18" r="2.2"/>'
+    ),
+    "sun": (
+        '<circle cx="12" cy="12" r="4"/>'
+        '<path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'
+    ),
+    "contrast": '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18V3z" fill="{c}"/>',
+    "invert": (
+        '<rect x="4" y="4" width="16" height="16" rx="2"/>'
+        '<path d="M12 4h6a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6V4z" fill="{c}"/>'
+    ),
     # panels / misc
     "info": '<circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="7.5" r="0.6"/>',
     "history": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/>',

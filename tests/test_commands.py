@@ -20,6 +20,12 @@ VALID_COMMANDS = [
     {"op": "resize_canvas", "width": 1200, "height": 630, "anchor": "center", "background": "#FFFFFF"},
     {"op": "rotate", "degrees": 90},
     {"op": "flip", "direction": "horizontal"},
+    {"op": "adjust", "brightness": 1.2, "contrast": 1.1},
+    {"op": "auto_fix"},
+    {"op": "auto_contrast", "cutoff": 2},
+    {"op": "white_balance"},
+    {"op": "grayscale"},
+    {"op": "invert"},
     {"op": "annotate", "shape": {"kind": "rect", "rect": {"x": 0, "y": 0, "width": 50, "height": 50}}},
     {"op": "annotate", "shape": {"kind": "arrow", "start": {"x": 0, "y": 0}, "end": {"x": 90, "y": 40}}},
     {"op": "annotate", "shape": {"kind": "text", "position": {"x": 5, "y": 5}, "text": "fails here"}},
@@ -61,6 +67,8 @@ INVALID_COMMANDS = [
     {"op": "crop"},  # missing rect
     {"op": "crop", "rect": {"x": 0, "y": 0, "width": 0, "height": 10}},  # zero width
     {"op": "resize_image"},  # needs width, height, or scale
+    {"op": "adjust"},  # needs at least one factor
+    {"op": "adjust", "brightness": 9},  # factor out of range
     {"op": "flip", "direction": "diagonal"},  # bad enum
     {"op": "annotate", "shape": {"kind": "text", "position": {"x": 1, "y": 1}}},  # text missing
     {"op": "export", "path": "/tmp/x.png"},  # missing format

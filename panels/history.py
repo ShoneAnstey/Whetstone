@@ -25,6 +25,12 @@ _OP_ICONS = {
     "resize_canvas": "resize",
     "blur_region": "blur",
     "paste": "paste",
+    "adjust": "sliders",
+    "auto_fix": "wand",
+    "auto_contrast": "contrast",
+    "white_balance": "sun",
+    "grayscale": "contrast",
+    "invert": "invert",
 }
 _SHAPE_ICONS = {
     "rect": "rect",

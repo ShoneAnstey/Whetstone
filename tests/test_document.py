@@ -262,3 +262,132 @@ def test_redo_ops_lists_undone_in_replay_order(doc: ImageDocument) -> None:
     assert [op["op"] for op in doc.redo_ops] == ["crop", "flip"]
     doc.redo()
     assert [op["op"] for op in doc.redo_ops] == ["flip"]
+
+
+def test_adjust_brightness_lightens(doc: ImageDocument) -> None:
+    before = doc.image.getpixel((50, 30))
+    doc.apply({"op": "adjust", "brightness": 0.5})
+    after = doc.image.getpixel((50, 30))
+    assert after[0] < before[0]  # red channel darkened
+    assert doc.image.size == (100, 60)
+
+
+def test_grayscale_equalizes_channels(doc: ImageDocument) -> None:
+    doc.apply({"op": "grayscale"})
+    r, g, b = doc.image.getpixel((50, 30))
+    assert r == g == b
+
+
+def test_invert_flips_channels(doc: ImageDocument) -> None:
+    doc.apply({"op": "invert"})
+    assert doc.image.getpixel((50, 30)) == (0, 255, 255)  # RED inverted
+
+
+def test_white_balance_removes_color_cast() -> None:
+    from PIL import ImageStat
+
+    warm = ImageDocument.from_image(Image.new("RGB", (40, 30), (200, 150, 100)))  # orange cast
+    warm.apply({"op": "white_balance"})
+    means = ImageStat.Stat(warm.image).mean
+    assert max(means) - min(means) < 2.0
+
+
+def test_auto_fix_preserves_size_and_alpha() -> None:
+    image = Image.new("RGBA", (40, 30), (100, 120, 140, 200))
+    doc = ImageDocument.from_image(image)
+    doc.apply({"op": "auto_fix"})
+    assert doc.image.size == (40, 30)
+    assert doc.image.mode == "RGBA"
+    assert doc.image.getpixel((5, 5))[3] == 200  # alpha carried through
+
+
+def test_adjustments_are_undoable(doc: ImageDocument) -> None:
+    doc.apply({"op": "invert"})
+    doc.apply({"op": "auto_contrast"})
+    doc.undo(2)
+    assert doc.image.getpixel((0, 0)) == BLUE and not doc.dirty
+
+
+def test_adjust_preserves_la_alpha() -> None:
+    doc = ImageDocument.from_image(Image.new("LA", (4, 4), (120, 77)))
+    doc.apply({"op": "invert"})
+    pixel = doc.image.getpixel((0, 0))
+    assert pixel[0] == 135  # 255 - 120
+    assert pixel[-1] == 77  # alpha carried through
+
+
+def test_adjust_preserves_palette_transparency() -> None:
+    source = Image.new("P", (4, 4), 2)
+    source.putpalette([0, 0, 0, 50, 100, 150, 200, 210, 220] + [0] * 759)
+    source.info["transparency"] = 2
+    doc = ImageDocument.from_image(source)
+    doc.apply({"op": "grayscale"})
+    assert doc.image.mode == "RGBA"
+    assert doc.image.getpixel((0, 0))[3] == 0  # palette index 2 was transparent
+
+
+def test_white_balance_ignores_transparent_pixels() -> None:
+    image = Image.new("RGBA", (2, 1), (0, 0, 255, 0))  # hidden blue, fully transparent
+    image.putpixel((0, 0), (200, 150, 100, 255))
+    doc = ImageDocument.from_image(image)
+    doc.apply({"op": "white_balance"})
+    r, g, b, a = doc.image.getpixel((0, 0))
+    assert a == 255
+    assert max(r, g, b) - min(r, g, b) <= 1  # cast removed; hidden pixel didn't skew
+
+
+def test_auto_contrast_ignores_transparent_pixels() -> None:
+    image = Image.new("RGBA", (3, 1), (0, 0, 0, 0))  # hidden black, fully transparent
+    image.putpixel((0, 0), (100, 100, 100, 255))
+    image.putpixel((1, 0), (200, 200, 200, 255))
+    doc = ImageDocument.from_image(image)
+    doc.apply({"op": "auto_contrast", "cutoff": 0})
+    assert doc.image.getpixel((0, 0))[:3] == (0, 0, 0)  # stretched to full range
+    assert doc.image.getpixel((1, 0))[0] >= 254  # ~255 modulo Pillow LUT rounding
+    assert doc.image.getpixel((2, 0))[3] == 0  # transparency intact
+
+
+def test_white_balance_on_fully_transparent_image_is_safe() -> None:
+    doc = ImageDocument.from_image(Image.new("RGBA", (4, 4), (10, 20, 30, 0)))
+    doc.apply({"op": "white_balance"})  # empty mask must not divide by zero
+    assert doc.image.size == (4, 4)
+
+
+def _image_after(path: str, commands: list[dict]) -> Image.Image:
+    reference = ImageDocument(path)
+    for command in commands:
+        reference.apply(command)
+    return reference.image
+
+
+def test_checkpointed_undo_matches_scratch_replay(doc: ImageDocument) -> None:
+    commands = [
+        {"op": "flip", "direction": "horizontal"},
+        {"op": "invert"},
+        {"op": "rotate", "degrees": 180},
+        {"op": "adjust", "brightness": 1.1},
+    ] * 3  # 12 ops: crosses the periodic checkpoint interval
+    for command in commands:
+        doc.apply(command)
+    for steps in (1, 2, 5):  # 12 -> 11 -> 9 -> 4
+        doc.undo(steps)
+        expected = _image_after(doc.path, commands[: len(doc.ops)])
+        assert doc.image.tobytes() == expected.tobytes()
+    doc.redo(3)  # 4 -> 7
+    expected = _image_after(doc.path, commands[: len(doc.ops)])
+    assert doc.image.tobytes() == expected.tobytes()
+
+
+def test_checkpoints_pruned_after_truncating_edit(doc: ImageDocument) -> None:
+    for _ in range(10):
+        doc.apply({"op": "invert"})
+    doc.undo(7)
+    doc.apply({"op": "flip", "direction": "horizontal"})  # truncates the redo tail
+    expected = _image_after(doc.path, [{"op": "invert"}] * 3 + [{"op": "flip", "direction": "horizontal"}])
+    assert doc.image.tobytes() == expected.tobytes()
+
+
+def test_checkpoint_count_is_bounded(doc: ImageDocument) -> None:
+    for _ in range(40):
+        doc.apply({"op": "invert"})
+    assert len(doc._checkpoints) <= 4  # 3 periodic + the newest pre-op snapshot

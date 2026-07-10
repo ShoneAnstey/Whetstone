@@ -18,7 +18,7 @@ import io
 import os
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps, ImageStat
 
 from commands import CommandError
 from export import flatten_to_white
@@ -36,6 +36,12 @@ _RIGHT_ANGLES = {
     180: Image.Transpose.ROTATE_180,
     270: Image.Transpose.ROTATE_90,
 }
+
+# Undo checkpoints: replay restarts from the nearest snapshot instead of the
+# original, bounding the ops re-applied per undo. Ops never mutate images in
+# place, so a checkpoint is just a reference — no pixel copy.
+_CHECKPOINT_EVERY = 8  # keep a periodic snapshot each N ops
+_CHECKPOINT_MAX = 3  # periodic snapshots retained (plus the always-kept newest)
 
 
 def _parse_color(value: str) -> tuple[int, int, int, int]:
@@ -67,6 +73,7 @@ class ImageDocument:
         self._image = image
         self.ops: list[dict[str, Any]] = []
         self._redo: list[dict[str, Any]] = []
+        self._checkpoints: dict[int, Image.Image] = {}  # op count -> image at that count
         self._saved_at = 0
 
     @classmethod
@@ -78,6 +85,7 @@ class ImageDocument:
         doc._image = image
         doc.ops = []
         doc._redo = []
+        doc._checkpoints = {}
         doc._saved_at = -1  # never saved: even the unedited paste is unsaved work
         return doc
 
@@ -114,6 +122,7 @@ class ImageDocument:
 
     def apply(self, command: dict[str, Any]) -> None:
         """Apply one already-schema-validated command and log it."""
+        self._checkpoint()
         self._image = _apply_op(self._image, command)
         self.ops.append(command)
         self._redo.clear()
@@ -124,13 +133,31 @@ class ImageDocument:
             return
         self._redo.extend(reversed(self.ops[-steps:]))
         del self.ops[-steps:]
+        for count in [c for c in self._checkpoints if c > len(self.ops)]:
+            del self._checkpoints[count]
         self._image = self._replay()
 
     def redo(self, steps: int = 1) -> None:
         for _ in range(min(steps, len(self._redo))):
+            self._checkpoint()
             command = self._redo.pop()
             self._image = _apply_op(self._image, command)
             self.ops.append(command)
+
+    def _checkpoint(self) -> None:
+        """Snapshot the current image, keeping periodic ones plus the newest.
+
+        The newest pre-op snapshot makes a single-step undo free; the periodic
+        ones bound any deeper undo to at most _CHECKPOINT_EVERY replayed ops
+        (once past the retained window, replay falls back toward the original).
+        """
+        count = len(self.ops)
+        if count:
+            self._checkpoints[count] = self._image
+        periodic = sorted(c for c in self._checkpoints if c and c % _CHECKPOINT_EVERY == 0)
+        keep = set(periodic[-_CHECKPOINT_MAX:])
+        keep.add(count)
+        self._checkpoints = {c: image for c, image in self._checkpoints.items() if c in keep}
 
     def save(self) -> str:
         """Write the edited image next to the original; never touches it."""
@@ -153,12 +180,16 @@ class ImageDocument:
         self._original = self._image
         self.ops.clear()
         self._redo.clear()
+        self._checkpoints.clear()
         self._saved_at = 0
         return self.path
 
     def _replay(self) -> Image.Image:
-        image = self._original
-        for command in self.ops:
+        start, image = 0, self._original
+        for count, snapshot in self._checkpoints.items():  # running max <= len(ops)
+            if start < count <= len(self.ops):
+                start, image = count, snapshot
+        for command in self.ops[start:]:
             image = _apply_op(image, command)
         return image
 
@@ -225,6 +256,80 @@ def _op_resize_canvas(image: Image.Image, command: dict[str, Any]) -> Image.Imag
     offset = _anchor_xy(command.get("anchor", "center"), (width, height), source.size)
     canvas.paste(source, offset, source)
     return canvas
+
+
+# Photo adjustments work on RGB and carry the alpha channel through untouched.
+
+
+def _rgb_and_alpha(image: Image.Image) -> tuple[Image.Image, Image.Image | None]:
+    if image.mode == "P" and "transparency" in image.info:
+        image = image.convert("RGBA")  # palette transparency has no band until converted
+    alpha = image.getchannel("A") if "A" in image.getbands() else None
+    return (image if image.mode == "RGB" else image.convert("RGB")), alpha
+
+
+def _merge_alpha(rgb: Image.Image, alpha: Image.Image | None) -> Image.Image:
+    if alpha is None:
+        return rgb
+    result = rgb.convert("RGBA")
+    result.putalpha(alpha)
+    return result
+
+
+def _stat_mask(alpha: Image.Image | None) -> Image.Image | None:
+    """Alpha as a histogram mask so fully transparent pixels can't skew statistics."""
+    if alpha is None or alpha.getbbox() is None:  # no alpha, or nothing visible
+        return None
+    return alpha
+
+
+def _op_adjust(image: Image.Image, command: dict[str, Any]) -> Image.Image:
+    rgb, alpha = _rgb_and_alpha(image)
+    enhancers = (
+        ("brightness", ImageEnhance.Brightness),
+        ("contrast", ImageEnhance.Contrast),
+        ("saturation", ImageEnhance.Color),
+        ("sharpness", ImageEnhance.Sharpness),
+    )
+    for key, enhancer in enhancers:
+        factor = command.get(key)
+        if factor is not None and factor != 1.0:
+            rgb = enhancer(rgb).enhance(factor)
+    return _merge_alpha(rgb, alpha)
+
+
+def _op_auto_fix(image: Image.Image, command: dict[str, Any]) -> Image.Image:
+    rgb, alpha = _rgb_and_alpha(image)
+    rgb = ImageOps.autocontrast(rgb, cutoff=1, mask=_stat_mask(alpha))
+    rgb = ImageEnhance.Color(rgb).enhance(1.12)
+    rgb = ImageEnhance.Sharpness(rgb).enhance(1.15)
+    return _merge_alpha(rgb, alpha)
+
+
+def _op_auto_contrast(image: Image.Image, command: dict[str, Any]) -> Image.Image:
+    rgb, alpha = _rgb_and_alpha(image)
+    return _merge_alpha(ImageOps.autocontrast(rgb, cutoff=command.get("cutoff", 1), mask=_stat_mask(alpha)), alpha)
+
+
+def _op_white_balance(image: Image.Image, command: dict[str, Any]) -> Image.Image:
+    rgb, alpha = _rgb_and_alpha(image)
+    means = ImageStat.Stat(rgb, _stat_mask(alpha)).mean
+    gray = sum(means) / 3
+    channels = [
+        channel.point(lambda v, s=(gray / m if m else 1.0): min(255, round(v * s)))
+        for channel, m in zip(rgb.split(), means, strict=True)
+    ]
+    return _merge_alpha(Image.merge("RGB", channels), alpha)
+
+
+def _op_grayscale(image: Image.Image, command: dict[str, Any]) -> Image.Image:
+    rgb, alpha = _rgb_and_alpha(image)
+    return _merge_alpha(ImageOps.grayscale(rgb).convert("RGB"), alpha)
+
+
+def _op_invert(image: Image.Image, command: dict[str, Any]) -> Image.Image:
+    rgb, alpha = _rgb_and_alpha(image)
+    return _merge_alpha(ImageOps.invert(rgb), alpha)
 
 
 def _clamped_box(image: Image.Image, rect: dict[str, int]) -> tuple[int, int, int, int]:
@@ -369,6 +474,12 @@ _OPS = {
     "flip": _op_flip,
     "resize_image": _op_resize_image,
     "resize_canvas": _op_resize_canvas,
+    "adjust": _op_adjust,
+    "auto_fix": _op_auto_fix,
+    "auto_contrast": _op_auto_contrast,
+    "white_balance": _op_white_balance,
+    "grayscale": _op_grayscale,
+    "invert": _op_invert,
     "annotate": _op_annotate,
     "blur_region": _op_blur_region,
     "redact_region": _op_redact_region,

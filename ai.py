@@ -278,6 +278,23 @@ def describe_command(command: dict[str, Any]) -> str:
         return f"Rotate {command['degrees']}°"
     if op == "flip":
         return f"Flip {command['direction']}"
+    if op == "adjust":
+        parts = [
+            f"{key} x{command[key]:g}"
+            for key in ("brightness", "contrast", "saturation", "sharpness")
+            if key in command
+        ]
+        return "Adjust " + ", ".join(parts)
+    if op == "auto_fix":
+        return "One-step photo fix"
+    if op == "auto_contrast":
+        return "Auto contrast"
+    if op == "white_balance":
+        return "White balance"
+    if op == "grayscale":
+        return "Convert to grayscale"
+    if op == "invert":
+        return "Invert colors"
     if op == "annotate":
         return f"Add {command['shape']['kind']} annotation"
     if op == "blur_region":

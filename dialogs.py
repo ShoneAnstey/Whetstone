@@ -142,6 +142,60 @@ class ResizeCanvasDialog(QDialog):
         }
 
 
+class AdjustDialog(QDialog):
+    """Brightness / contrast / saturation / sharpness, PSP 'Adjust' style.
+
+    Sliders map 25–300 to enhancement factors 0.25–3.0 (100 = unchanged).
+    """
+
+    _CHANNELS = (
+        ("brightness", "Brightness"),
+        ("contrast", "Contrast"),
+        ("saturation", "Saturation"),
+        ("sharpness", "Sharpness"),
+    )
+
+    def __init__(self, parent) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Adjust colors")
+        self.setMinimumWidth(380)
+        self._sliders: dict[str, QSlider] = {}
+
+        form = QFormLayout(self)
+        for key, label in self._CHANNELS:
+            slider = QSlider(Qt.Orientation.Horizontal, minimum=25, maximum=300, value=100)
+            slider.setTickInterval(25)
+            value_label = QLabel("1.00")
+            value_label.setMinimumWidth(36)
+            slider.valueChanged.connect(lambda v, target=value_label: target.setText(f"{v / 100:.2f}"))
+            row = QHBoxLayout()
+            row.addWidget(slider)
+            row.addWidget(value_label)
+            form.addRow(label, row)
+            self._sliders[key] = slider
+
+        reset = QPushButton("Reset")
+        reset.clicked.connect(self._reset)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.addButton(reset, QDialogButtonBox.ButtonRole.ResetRole)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def _reset(self) -> None:
+        for slider in self._sliders.values():
+            slider.setValue(100)
+
+    def command(self) -> dict | None:
+        if self.exec() != QDialog.DialogCode.Accepted:
+            return None
+        command: dict = {"op": "adjust"}
+        for key, slider in self._sliders.items():
+            if slider.value() != 100:
+                command[key] = slider.value() / 100
+        return command if len(command) > 1 else None
+
+
 class ExportDialog(QDialog):
     def __init__(self, parent, suggested_path: str) -> None:
         super().__init__(parent)

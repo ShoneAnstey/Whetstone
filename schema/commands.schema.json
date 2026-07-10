@@ -73,6 +73,12 @@
         { "$ref": "#/$defs/resize_canvas" },
         { "$ref": "#/$defs/rotate" },
         { "$ref": "#/$defs/flip" },
+        { "$ref": "#/$defs/adjust" },
+        { "$ref": "#/$defs/auto_fix" },
+        { "$ref": "#/$defs/auto_contrast" },
+        { "$ref": "#/$defs/white_balance" },
+        { "$ref": "#/$defs/grayscale" },
+        { "$ref": "#/$defs/invert" },
         { "$ref": "#/$defs/annotate" },
         { "$ref": "#/$defs/blur_region" },
         { "$ref": "#/$defs/redact_region" },
@@ -279,6 +285,71 @@
         "direction": { "enum": ["horizontal", "vertical"] }
       },
       "required": ["op", "direction"],
+      "additionalProperties": false
+    },
+
+    "adjust": {
+      "description": "Tune brightness/contrast/saturation/sharpness. Each factor multiplies the current level: 1.0 = unchanged, 0.5 = halved, 1.3 = boosted 30%. Alpha is preserved.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "adjust" },
+        "brightness": { "type": "number", "minimum": 0, "maximum": 4 },
+        "contrast": { "type": "number", "minimum": 0, "maximum": 4 },
+        "saturation": { "type": "number", "minimum": 0, "maximum": 4 },
+        "sharpness": { "type": "number", "minimum": 0, "maximum": 4 }
+      },
+      "required": ["op"],
+      "anyOf": [
+        { "required": ["brightness"] },
+        { "required": ["contrast"] },
+        { "required": ["saturation"] },
+        { "required": ["sharpness"] }
+      ],
+      "additionalProperties": false
+    },
+    "auto_fix": {
+      "description": "One-step photo fix: stretch contrast, boost color slightly, and sharpen. Good default for dull screenshots and photos.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "auto_fix" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "auto_contrast": {
+      "description": "Stretch the histogram so the darkest pixels become black and the lightest white, clipping `cutoff` percent at each end.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "auto_contrast" },
+        "cutoff": { "type": "number", "minimum": 0, "maximum": 20, "default": 1 }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "white_balance": {
+      "description": "Gray-world auto white balance: scales the color channels so their averages match, removing color casts.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "white_balance" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "grayscale": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "grayscale" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "invert": {
+      "description": "Invert the color channels (negative). Alpha is preserved.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "invert" }
+      },
+      "required": ["op"],
       "additionalProperties": false
     },
 

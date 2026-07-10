@@ -29,7 +29,9 @@ light, dark, or checkerboard background; drag & drop to open;
 single-instance (a second launch reuses the running window). A dark,
 icon-driven workspace in the style of modern pro editors: tools live in an
 icon strip on the left (with a hint in the status bar when you pick one),
-and the status bar shows live cursor position, image dimensions, and zoom.
+common actions sit on an icon toolbar under the menus, and the status bar
+shows live cursor position, the RGB value under the cursor, image
+dimensions, and zoom.
 
 **Dockable panels** — arrange, tab, or hide them; the layout persists between
 sessions:
@@ -50,8 +52,19 @@ black-out, or pixelate regions (receipts, secrets, faces); paste from the
 clipboard (as a new image or onto the current one); copy the edited image or
 the file path out.
 
+**Photo fixes (Adjust menu)** — one-step photo fix (Ctrl+L), auto contrast,
+white balance, brightness/contrast/saturation/sharpness sliders (Ctrl+U),
+grayscale, and invert. Like everything else they're schema commands, so
+they're fully undoable and the AI box can drive them ("brighten this a bit
+and fix the white balance").
+
 **Everything is undoable** — edits are a replayable operation log, not pixel
-snapshots. Undo/redo all the way back to the original.
+snapshots. Undo/redo all the way back to the original; lightweight
+checkpoints keep undo instant even with many heavy adjustments stacked.
+
+**Tray mode** — File > "Keep running in tray" keeps Whetstone alive when you
+close the window, so the next image opens instantly (a second launch hands
+its file to the running instance). Quit from the tray menu or Ctrl+Q.
 
 **Non-destructive by default** — Save writes `name.edited.png` next to the
 original. The original file is only touched by an explicit, confirmed
@@ -92,6 +105,7 @@ everything works without it.
 | F6 / F7 / F8 / F9 | History / Materials / Navigator / Thumbnails panels |
 | R / Shift+R / H / V | Rotate cw / ccw, flip horizontal / vertical |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
+| Ctrl+L / Ctrl+U | One-step photo fix / Adjust colors |
 | Ctrl+S / Ctrl+Shift+S / Ctrl+E | Save edited copy / Save As / Export |
 | Ctrl+C / Ctrl+V | Copy image / paste as new image (Ctrl+Shift+V pastes onto the current one) |
 | Ctrl+K | Command palette |
