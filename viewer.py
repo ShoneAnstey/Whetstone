@@ -31,7 +31,9 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QSystemTrayIcon,
+    QTabBar,
     QTabWidget,
+    QToolButton,
 )
 
 import ai
@@ -188,8 +190,21 @@ class MainWindow(QMainWindow):
         for scrollbar in (tab.view.horizontalScrollBar(), tab.view.verticalScrollBar()):
             scrollbar.valueChanged.connect(lambda _=0, t=tab: self._view_state_changed(t))
         self.tabs.addTab(tab, "Untitled")
+        self._add_tab_close_button(tab)
         self.tabs.setCurrentWidget(tab)
         return tab
+
+    def _add_tab_close_button(self, tab: ImageTab) -> None:
+        """Swap the platform style's stock close box for a themed, quiet ×."""
+        button = QToolButton()
+        button.setObjectName("tabClose")
+        button.setIcon(icons.icon("close"))
+        button.setIconSize(QSize(12, 12))
+        button.setCursor(Qt.CursorShape.ArrowCursor)
+        button.setToolTip("Close tab (Ctrl+W)")
+        # Tabs are movable, so look the index up at click time.
+        button.clicked.connect(lambda: self._close_tab(self.tabs.indexOf(tab)))
+        self.tabs.tabBar().setTabButton(self.tabs.indexOf(tab), QTabBar.ButtonPosition.RightSide, button)
 
     def _tab_for_opening(self) -> ImageTab:
         """Reuse the current tab if it is empty; otherwise open a new one."""
@@ -299,11 +314,11 @@ class MainWindow(QMainWindow):
             adjust_menu, "One-step &photo fix", "Ctrl+L", cmd({"op": "auto_fix"}), icon="wand"
         )
         self._action(adjust_menu, "Auto &contrast", None, cmd({"op": "auto_contrast"}), icon="contrast")
-        self._action(adjust_menu, "&White balance", None, cmd({"op": "white_balance"}), icon="sun")
+        self._action(adjust_menu, "&White balance", None, cmd({"op": "white_balance"}), icon="white-balance")
         adjust_menu.addSeparator()
         self._action(adjust_menu, "&Adjust colors…", "Ctrl+U", self._adjust_dialog, icon="sliders")
         adjust_menu.addSeparator()
-        self._action(adjust_menu, "&Grayscale", None, cmd({"op": "grayscale"}), icon="contrast")
+        self._action(adjust_menu, "&Grayscale", None, cmd({"op": "grayscale"}), icon="grayscale")
         self._action(adjust_menu, "&Invert colors", None, cmd({"op": "invert"}), icon="invert")
 
         view_menu = self.menuBar().addMenu("&View")

@@ -28,8 +28,8 @@ _OP_ICONS = {
     "adjust": "sliders",
     "auto_fix": "wand",
     "auto_contrast": "contrast",
-    "white_balance": "sun",
-    "grayscale": "contrast",
+    "white_balance": "white-balance",
+    "grayscale": "grayscale",
     "invert": "invert",
 }
 _SHAPE_ICONS = {

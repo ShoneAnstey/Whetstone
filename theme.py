@@ -143,6 +143,14 @@ QToolButton:checked {{
     border-left: 2px solid {ACCENT};
     padding-left: 2px;
 }}
+QToolButton#tabClose {{
+    padding: 2px;
+    margin-left: 4px;
+    border-radius: 3px;
+}}
+QToolButton#tabClose:hover {{
+    background: {BG_ACTIVE};
+}}
 QTabWidget::pane {{
     border: none;
 }}
