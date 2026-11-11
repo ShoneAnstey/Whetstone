@@ -17,8 +17,8 @@ receipts. Local-first: nothing leaves the machine.
 
 | Platform | Download |
 |----------|----------|
-| **Windows installer** (Desktop + Start Menu shortcuts, file associations) | [Whetstone-Setup.exe](https://github.com/ShoneAnstey/Whetstone/releases/latest/download/Whetstone-Setup.exe) |
-| **Windows portable** (no install, just run) | [Whetstone.exe](https://github.com/ShoneAnstey/Whetstone/releases/latest/download/Whetstone.exe) |
+| **Windows installer** (fastest startup; Desktop + Start Menu shortcuts, file associations) | [Whetstone-Setup.exe](https://github.com/ShoneAnstey/Whetstone/releases/latest/download/Whetstone-Setup.exe) |
+| **Windows portable** (single file, no install; unpacks itself on every launch, so it starts in seconds rather than instantly) | [Whetstone.exe](https://github.com/ShoneAnstey/Whetstone/releases/latest/download/Whetstone.exe) |
 | **Linux** (portable AppImage) | [Whetstone-x86_64.AppImage](https://github.com/ShoneAnstey/Whetstone/releases/latest/download/Whetstone-x86_64.AppImage) |
 
 ## Features
@@ -131,6 +131,32 @@ python main.py [image]
 ```
 
 Tests: `pip install -r requirements-dev.txt && pytest tests/`
+
+## Building the Windows binaries locally
+
+GitHub Actions builds the release binaries on a version tag, but you can
+produce the same thing on your own machine. PyInstaller cannot cross-compile,
+so it runs under Windows Python (3.12+), in its own virtual environment:
+
+```powershell
+# from Windows
+powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1
+```
+
+```bash
+# from WSL
+powershell.exe -ExecutionPolicy Bypass -File "$(wslpath -w packaging/build_windows.ps1)" -Commit "$(git rev-parse HEAD)"
+```
+
+It builds in `%LOCALAPPDATA%\Whetstone-build` (safe to delete) and produces:
+
+- `Whetstone\` — the one-dir bundle the installer installs. Nothing to unpack,
+  so it starts in about half a second.
+- `Whetstone.exe` — the portable single file. It is a self-extracting archive
+  that unpacks the Qt runtime to a temp folder on every launch, which costs
+  about three seconds each time, even when the launch only hands a file to
+  an already-running window.
+- `Whetstone-Setup.exe` — the installer, if Inno Setup is installed.
 
 ## Roadmap
 

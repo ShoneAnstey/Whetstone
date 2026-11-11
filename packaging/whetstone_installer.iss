@@ -1,9 +1,12 @@
 ; Inno Setup script for Whetstone.
 ;
-; Compiles a Windows installer that installs the portable Whetstone.exe and creates
-; Start Menu + Desktop shortcuts (with the app icon) plus an uninstaller.
+; Compiles a Windows installer that installs the one-dir Whetstone bundle
+; (Whetstone.exe plus its _internal runtime folder) and creates Start Menu +
+; Desktop shortcuts (with the app icon) plus an uninstaller. The one-dir build
+; starts much faster than the portable single-file exe, which has to unpack
+; itself to a temp folder on every launch.
 ;
-; Expects the PyInstaller build to have produced dist\Whetstone.exe first.
+; Expects the PyInstaller build to have produced dist\Whetstone\ first.
 ; Compile on Windows with: iscc packaging\whetstone_installer.iss
 ; Output: dist\Whetstone-Setup.exe
 
@@ -39,8 +42,12 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce
 Name: "associate"; Description: "Register Whetstone as an image viewer (then set it as default in Windows Settings)"; GroupDescription: "File associations:"; Flags: checkedonce
 
+[InstallDelete]
+; Clear the previous version's runtime so files it no longer ships don't linger.
+Type: filesandordirs; Name: "{app}\_internal"
+
 [Files]
-Source: "..\dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\Whetstone\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

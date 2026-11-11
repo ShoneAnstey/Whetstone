@@ -14,14 +14,20 @@ from __future__ import annotations
 import getpass
 import os
 import sys
+from typing import TYPE_CHECKING
 
 from PySide6.QtGui import QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication
 
-from theme import apply_theme
 from version import __version__, version_line
-from viewer import MainWindow
+
+# The theme and the main window (which pulls in Pillow, the editor, the panels,
+# the AI client…) are imported inside main(), after the single-instance
+# hand-off: a launch that only passes its file to the running window, and
+# `--version`, never pay for them.
+if TYPE_CHECKING:
+    from viewer import MainWindow
 
 SOCKET_NAME = f"whetstone-{getpass.getuser()}"
 
@@ -88,7 +94,6 @@ def main() -> int:
         return 0
 
     app = QApplication(sys.argv)
-    apply_theme(app)
     app.setApplicationName("Whetstone")
     app.setApplicationDisplayName("Whetstone")
     app.setApplicationVersion(__version__)
@@ -97,6 +102,10 @@ def main() -> int:
     if _hand_off_to_running_instance():
         return 0
 
+    from theme import apply_theme
+    from viewer import MainWindow
+
+    apply_theme(app)
     icon = _icon_path()
     if icon:
         app.setWindowIcon(QIcon(icon))
