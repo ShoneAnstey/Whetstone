@@ -1,0 +1,132 @@
+"""Offscreen UI checks: clipboard pixels, stale AI proposals, preview invalidation."""
+
+import os
+import sys
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import pytest  # noqa: E402
+from PIL import Image  # noqa: E402
+from PySide6.QtCore import QSettings  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+from commands import wrap  # noqa: E402
+from document import ImageDocument  # noqa: E402
+from optimizer import Options, optimize  # noqa: E402
+from optimizer_dialog import OptimizerDialog  # noqa: E402
+from viewer import MainWindow  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def app(tmp_path_factory):
+    application = QApplication.instance() or QApplication([])
+    # Never alter the person's saved window layout or provider preferences.
+    QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+    QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp_path_factory.mktemp("settings")))
+    yield application
+
+
+@pytest.fixture()
+def window(app):
+    win = MainWindow()
+    tab = win._add_tab()
+    win._set_content(tab, "", ImageDocument.from_image(Image.new("RGBA", (20, 10), (255, 0, 0, 100))))
+    yield win
+    win.hide()
+    win.deleteLater()
+    app.processEvents()
+
+
+def test_context_copy_uses_edited_pixels_not_view(window, app):
+    window.bus.execute(wrap({"op": "resize_image", "width": 8}))
+    tab = window._current()
+    tab.view.show_proposal_rects([{"x": 0, "y": 0, "width": 3, "height": 3}])
+    menu = window._make_image_context_menu(tab)
+    action = next(a for a in menu.actions() if a.text() == "Copy Image")
+    action.trigger()
+    copied = QApplication.clipboard().image()
+    assert (copied.width(), copied.height()) == (8, 4)
+    assert copied.pixelColor(0, 0).alpha() == 100
+    assert copied.pixelColor(0, 0).red() == 255
+
+
+def test_context_menu_disables_copy_without_raster(window):
+    tab = window._current()
+    tab.doc = None
+    menu = window._make_image_context_menu(tab)
+    assert not next(a for a in menu.actions() if a.text() == "Copy Image").isEnabled()
+
+
+def test_ai_stale_plan_cannot_edit_different_or_changed_document(window):
+    _, token = window._ai_snapshot()
+    plan = wrap({"op": "grayscale"})
+    window.bus.execute(wrap({"op": "flip", "direction": "horizontal"}))
+    window._apply_local_ai_plan(plan, token)
+    assert len(window._require_doc().ops) == 1
+    assert "changed" in window.ai_tools.status.text()
+    _, token = window._ai_snapshot()
+    window._open_ai_result(Image.new("RGB", (5, 5)))
+    window._apply_local_ai_plan(plan, token)
+    assert len(window._require_doc().ops) == 0
+
+
+def test_ai_applied_plan_uses_undo_log(window):
+    _, token = window._ai_snapshot()
+    window._apply_local_ai_plan(wrap({"op": "invert"}), token)
+    assert len(window._require_doc().ops) == 1
+    window.bus.execute(wrap({"op": "undo"}))
+    assert len(window._require_doc().ops) == 0
+
+
+def test_optimizer_invalidates_old_preview(app):
+    dialog = OptimizerDialog(None, Image.new("RGBA", (20, 10)))
+    dialog.request_revision = dialog.revision
+    result = optimize(dialog.source, Options(format="png"))
+    dialog.ready(result)
+    assert dialog.save_button.isEnabled()
+    dialog.quality.setValue(70)
+    assert dialog.result is None
+    assert not dialog.save_button.isEnabled()
+    dialog.ready(result)
+    assert dialog.result is None
+    assert "Settings changed" in dialog.status.text()
+    dialog.deleteLater()
+
+
+def test_backend_change_resets_image_consent(window):
+    panel = window.ai_tools
+    panel.attach.setChecked(True)
+    panel.backend.setCurrentIndex(1)
+    assert not panel.attach.isChecked()
+    assert panel.url.text().endswith(":8000/v1")
+    assert not panel.cpu.isEnabled()
+
+
+def test_background_result_returns_to_gui_thread(app):
+    import time
+    from PySide6.QtCore import QObject, QThread, Slot
+    from jobs import start_job
+
+    class Receiver(QObject):
+        def __init__(self):
+            super().__init__()
+            self.result = None
+            self.error = None
+
+        @Slot(object)
+        def ready(self, result):
+            self.result = (result, QThread.currentThread() == app.thread())
+
+        @Slot(str)
+        def failed(self, error):
+            self.error = error
+
+    receiver = Receiver()
+    job = start_job(lambda: 42, receiver.ready, receiver.failed)
+    deadline = time.monotonic() + 5
+    while receiver.result is None and receiver.error is None and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.01)
+    assert receiver.error is None
+    assert receiver.result == (42, True)
+    assert job is not None

@@ -11,7 +11,9 @@ launching a creative suite. The sharpening-stone companion to
 workflows, not a creator tool.
 
 Built for screenshots, website assets, documentation images, logos, and
-receipts. Local-first: nothing leaves the machine.
+receipts. Editing and optimization run locally. Optional AI sends your prompt
+(and, only when explicitly attached in the Image AI panel, image pixels) to the
+server you configure.
 
 ## Download
 
@@ -110,15 +112,16 @@ everything works without it.
 | Ctrl+C / Ctrl+V | Copy image / paste as new image (Ctrl+Shift+V pastes onto the current one) |
 | Ctrl+K | Command palette |
 | Ctrl+Space | AI command box |
+| Ctrl+Shift+Space | Image AI panel |
+| Ctrl+Shift+E | Optimize image with preview |
 
 ## Architecture
 
 - **PySide6 + Pillow**, sharing Inkstone's stack and packaging pipeline.
 - **One command API for everything** ([schema/commands.schema.json](schema/commands.schema.json)):
-  menus, toolbar, palette, and a future AI command box all emit the same
-  JSON commands, validated and dispatched by [commands.py](commands.py).
-  Phase 2 adds natural-language → command translation (preview before apply,
-  local-first, bring your own API key) on top of this same API.
+  menus, toolbar, palette and AI photo proposals share schema-validated
+  edit commands through [commands.py](commands.py). The optimizer encodes an
+  immutable snapshot separately; generated images become new documents.
 - **Operation-log undo** in [document.py](document.py): undo replays the
   log from the original pixels.
 - The original product spec lives in `docs/` (kept out of the public repo).
@@ -170,3 +173,146 @@ It builds in `%LOCALAPPDATA%\Whetstone-build` (safe to delete) and produces:
 
 No layers, no brush engine, no effects marketplace, no social features, no
 cloud-first library, no RAW development, no destructive edits by default.
+
+## Optimize an image
+
+Right-click the open image and choose **Copy Image** to copy the current edited
+pixels, including transparency. This copies the full image, independent of zoom
+and selection overlays. SVG remains view-only.
+
+Choose **File > Optimize image** (Ctrl+Shift+E), or use the image's context menu.
+Set PNG, JPEG, or WebP, then **Update preview**. The two views show the current
+image and the decoded output; the reported size is measured from the exact bytes
+that **Save optimized copy** writes.
+
+- PNG keeps original pixels by default. Palette reduction is an explicit lossy
+  option; changing dimensions also resamples pixels.
+- JPEG offers quality and progressive encoding. Transparency becomes white.
+- A target size is in KiB (1024 bytes). JPEG/WebP search quality down to 10;
+  if the target cannot be reached, change dimensions/format yourself. PNG never
+  silently switches to lossy color reduction.
+- EXIF/GPS is removed. Color profiles are retained by default. Optional extra
+  PNG compression uses an existing [Oxipng](https://github.com/oxipng/oxipng)
+  installation; the normal optimizer needs only Pillow.
+- Save uses a new filename and refuses existing files, including the source.
+  The document and its undo history stay unchanged. This is still-image export.
+
+## Image AI panel
+
+Open **AI > Image AI panel** (Ctrl+Shift+Space). This optional dock is separate
+from the existing metadata-only AI command box. It does not install models,
+launch servers, or send requests in the background.
+
+**Ask about image / read text** returns text. **Suggest photo fixes** produces
+a reviewed list of supported photo commands; click Apply to use the normal undo
+log. It cannot propose file operations, cropping, or coordinate-based redaction.
+A proposal is rejected if its source image has changed or another tab is active.
+
+**Ollama on this PC:** use an installed vision model such as
+[qwen3-vl:2b-instruct](https://ollama.com/library/qwen3-vl:2b-instruct) for an
+initial CPU experiment, or a larger variant for the GPU. Install the model with
+Ollama separately, then list installed models in the panel. The native endpoint
+defaults to `http://127.0.0.1:11434`. CPU only sets `num_gpu=0`; unchecked leaves
+placement to Ollama. Model download size is not total inference memory.
+
+**vLLM on a server/Spark:** choose OpenAI-compatible (vLLM), set its base URL
+including `/v1`, and list the served model IDs. CPU/GPU selection belongs to the
+server. vLLM [supports CPU inference](https://docs.vllm.ai/en/stable/getting_started/installation/cpu/)
+and an [OpenAI-compatible API](https://docs.vllm.ai/en/stable/getting_started/quickstart/).
+NVIDIA has a [DGX Spark vLLM guide](https://build.nvidia.com/spark/vllm/advanced).
+Use an endpoint you control; this first panel version does not send API-key
+authentication. Server setup and model compatibility remain server-side tasks.
+
+Images are sent only when **Send current image** is checked. Changing the
+endpoint/backend/task/model resets that checkbox. Assistant attachments are
+metadata-free PNGs scaled to at most 1024 px on the longest edge. Only the prompt
+is sent otherwise. A remote endpoint receives the data; a localhost proxy can
+also forward it remotely. Known Ollama `:cloud` tags and HTTP redirects are
+rejected, but the client cannot verify a server's internal routing.
+
+### Generate or restyle with ComfyUI
+
+Generation uses a separate ComfyUI connection, defaulting to
+`http://127.0.0.1:8188`. It can point to another computer, including the Spark.
+The built-in graph uses standard SDXL Turbo nodes and an already-installed
+checkpoint. Basic restyle is whole-image img2img, not precise object editing.
+
+For other architectures (for example FLUX or Qwen image editing), import a trusted
+**API-format** workflow exported from ComfyUI. Put `{{prompt}}` in the positive
+prompt input and `{{image}}` in the LoadImage filename for restyling. Install and
+test that workflow's models and nodes in ComfyUI first. The panel does not convert
+model architectures or install custom nodes. See the official
+[ComfyUI API routes](https://docs.comfy.org/development/comfyui-server/comms_routes).
+
+Restyle requires explicit image attachment and sends a metadata-free copy up to
+2048 px; ComfyUI may retain both inputs and outputs. The first saved output can
+be opened in a new Whetstone tab, leaving the source unchanged. Stop waiting
+discards the result and deletes only this client's queued ComfyUI job; an
+already-running server job may finish. A pending HTTP call can take up to its
+120-second socket timeout to return. Closing Whetstone does not stop server work.
+
+### Validation and hardware evaluation
+
+Protocol tests use fake responses: they verify request formats, consent behavior,
+restricted photo proposals, cancellation, and stale-document protection.
+Optimizer tests verify decoded pixels, alpha, metadata, measured size limits and
+source-file protection. Offscreen Qt checks cover clipboard content and both UIs.
+The initial implementation used simulated server responses. A subsequent local
+GPU smoke test is recorded below; it is not a broad model-quality benchmark.
+
+For a useful comparison, test the same image and prompt with a small vision model
+on CPU, on the local GPU, and on the Spark. Record model/quantization, context
+limit, warm versus cold latency, and peak memory. The panel reports elapsed time;
+it does not claim one inference runtime is universally faster.
+
+## Project-local GPU service (Linux / WSL)
+
+This checkout can run a separate Ollama service using
+[scripts/local_gpu_ai.py](scripts/local_gpu_ai.py). It binds only to
+`127.0.0.1:11435`, disables Ollama cloud features, and stores its runtime,
+models and logs under ignored `.local-ai/`.
+
+The launcher expects the official Linux AMD64 Ollama release extracted to
+`.local-ai/runtime/` (containing `bin/ollama` and `lib/ollama/`). The local GPU smoke test below used the checksum-verified 0.40.19 release. It uses the system's
+existing NVIDIA driver; it does not install drivers or change other services.
+
+From the Whetstone directory in WSL:
+
+```bash
+python3 scripts/local_gpu_ai.py start
+python3 scripts/local_gpu_ai.py pull    # installs the selected model if missing
+python3 scripts/local_gpu_ai.py status
+python3 scripts/local_gpu_ai.py stop
+```
+
+For the Image AI panel select **Ollama**, URL `http://127.0.0.1:11435`,
+model `qwen3-vl:2b-instruct-q4_K_M`, and leave **CPU only** unchecked.
+The quantized model is approximately 1.9 GB to download; inference needs
+additional memory. The service allows one loaded model and one concurrent
+request, uses a 4096-token context, and unloads idle models after two minutes.
+GPU placement depends on available memory; check status and the service log.
+The installer includes the Image AI panel, but does not bundle Ollama or model
+weights. The launcher does not add a system startup entry, so run `start` after
+restarting WSL. Image understanding and photo-command suggestions use this vision model;
+pixel generation still uses the separately configured ComfyUI service.
+
+### Local GPU smoke test — 2026-11-28
+
+Verified with Ollama 0.40.19, Qwen3-VL 2B Instruct Q4_K_M, RTX 5070 12 GB,
+4096-token context, through Whetstone's actual client:
+
+| Test | Observed time | Result |
+|------|---------------|--------|
+| First request after initial installation | 90.07 s | Correctly read test text and identified two shapes |
+| Repeated image, cached | 0.09 s | Correct number; not a fresh-image speed measurement |
+| Different 640 × 400 synthetic image | 5.84 s | Correct text, colors and shapes |
+| Text-only photo edit proposal | 0.32 s | Valid brightness ×1.2 command |
+
+The first photo-plan attempt produced malformed JSON. Ollama photo proposals
+now use a bounded grammar derived from the command schema (at most four commands)
+and deterministic sampling; the retest produced the expected valid operation.
+GPU logs reported all 29 layers offloaded and a CUDA vision encoder.
+The running-model API reported 2,001,668,668 bytes for both total model allocation
+and GPU allocation. This does not include every driver/runtime allocation.
+These are single smoke-test observations, not averages or performance promises.
+Other applications and large/dense images can change latency substantially.

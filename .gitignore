@@ -26,3 +26,6 @@ env.local
 
 # Local build venv
 /.venv/
+
+# Local AI runtime, model weights and logs
+/.local-ai/

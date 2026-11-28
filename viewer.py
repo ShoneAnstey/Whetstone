@@ -44,7 +44,10 @@ from canvas import ImageTab
 from commands import CommandBus, CommandError, wrap
 from dialogs import AdjustDialog, ExportDialog, NewImageDialog, ResizeCanvasDialog, ResizeImageDialog
 from document import ImageDocument
+from optimizer_dialog import OptimizerDialog
 from palette import CommandPalette
+from panels.ai_tools import AIToolsPanel
+from local_ai import PHOTO_OPS
 from panels.history import HistoryPanel
 from panels.info import InfoPanel, human_size
 from panels.materials import MaterialsPanel
@@ -180,6 +183,8 @@ class MainWindow(QMainWindow):
     def _add_tab(self) -> ImageTab:
         tab = ImageTab()
         tab.view.set_background_style(self._bg_style)
+        tab.view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        tab.view.customContextMenuRequested.connect(lambda point, t=tab: self._image_context_menu(t, point))
         tab.view.region_picked.connect(self._region_picked)
         tab.view.line_picked.connect(self._line_picked)
         tab.view.point_picked.connect(self._point_picked)
@@ -193,6 +198,26 @@ class MainWindow(QMainWindow):
         self._add_tab_close_button(tab)
         self.tabs.setCurrentWidget(tab)
         return tab
+
+    def _make_image_context_menu(self, tab: ImageTab) -> QMenu:
+        menu = QMenu(self)
+        editable = tab.doc is not None
+        for title, callback, enabled in (
+            ("Copy Image", lambda: self._run({"op": "copy_image"}), editable),
+            ("Copy File Path", lambda: self._run({"op": "copy_path"}), bool(tab.path)),
+            ("Save As…", self._save_as_dialog, editable),
+            ("Optimize Image…", self._optimize_dialog, editable),
+        ):
+            action = menu.addAction(title)
+            action.setEnabled(enabled)
+            action.triggered.connect(callback)
+        return menu
+
+    def _image_context_menu(self, tab: ImageTab, point) -> None:
+        self.tabs.setCurrentWidget(tab)
+        menu = self._make_image_context_menu(tab)
+        menu.exec(tab.view.viewport().mapToGlobal(point))
+        menu.deleteLater()
 
     def _add_tab_close_button(self, tab: ImageTab) -> None:
         """Swap the platform style's stock close box for a themed, quiet ×."""
@@ -272,6 +297,7 @@ class MainWindow(QMainWindow):
         std["save"] = self._action(file_menu, "&Save edited copy", "Ctrl+S", cmd({"op": "save"}), icon="save")
         self._action(file_menu, "Save &As…", "Ctrl+Shift+S", self._save_as_dialog, icon="save-as")
         self._action(file_menu, "&Export…", "Ctrl+E", self._export_dialog, icon="export")
+        self._action(file_menu, "Optimize image…", "Ctrl+Shift+E", self._optimize_dialog)
         assets = file_menu.addMenu("&Web assets")
         for label, preset in PRESETS:
             self._action(assets, label, None, self._preset_runner(preset))
@@ -353,6 +379,7 @@ class MainWindow(QMainWindow):
 
         ai_menu = self.menuBar().addMenu("A&I")
         std["ai"] = self._action(ai_menu, "AI &command…", "Ctrl+Space", self._show_ai_box, icon="sparkle")
+        self._action(ai_menu, "Image AI panel", "Ctrl+Shift+Space", self._show_ai_panel)
         self._action(ai_menu, "AI &settings…", None, lambda: AISettingsDialog(self).exec())
 
     def _build_standard_toolbar(self) -> None:
@@ -458,6 +485,12 @@ class MainWindow(QMainWindow):
         self._thumb_dock = self._add_dock(
             "thumbstrip", "Thumbnails", self.thumb_panel, Qt.DockWidgetArea.BottomDockWidgetArea, "F9"
         )
+        self.ai_tools = AIToolsPanel(self._ai_snapshot, self.bus.validate)
+        self.ai_tools.plan_requested.connect(self._apply_local_ai_plan)
+        self.ai_tools.image_requested.connect(self._open_ai_result)
+        self._ai_dock = self._add_dock("image_ai", "Image AI", self.ai_tools, right)
+        self.tabifyDockWidget(self._materials_dock, self._ai_dock)
+        self._ai_dock.hide()
         # First-run layout: Materials/History/Info tabbed on the right,
         # Navigator below them, thumbnails along the bottom, Info hidden.
         self.tabifyDockWidget(self._materials_dock, self._history_dock)
@@ -881,6 +914,15 @@ class MainWindow(QMainWindow):
             self._scan_folder(tab)
         self._run({"op": "save_as", "path": path})
 
+    def _optimize_dialog(self) -> None:
+        tab = self._current()
+        if tab is None or tab.doc is None:
+            self.statusBar().showMessage("no editable image open", 5000)
+            return
+        dialog = OptimizerDialog(self, tab.doc.image, tab.path)
+        dialog.exec()
+        dialog.deleteLater()
+
     def _export_dialog(self) -> None:
         tab = self._current()
         if tab is None or tab.doc is None:
@@ -987,6 +1029,36 @@ class MainWindow(QMainWindow):
             except OSError:
                 pass
         return context
+
+    def _show_ai_panel(self) -> None:
+        self._ai_dock.show()
+        self._ai_dock.raise_()
+        self.resizeDocks([self._ai_dock], [430], Qt.Orientation.Horizontal)
+        self.ai_tools.prompt.setFocus()
+
+    def _ai_snapshot(self):
+        try:
+            doc = self._require_doc()
+        except CommandError as error:
+            raise ai.AIError(str(error)) from error
+        return doc.image.copy(), (doc, doc.image, len(doc.ops))
+
+    def _apply_local_ai_plan(self, document, token) -> None:
+        try:
+            doc = self._require_doc()
+            if token is None or doc is not token[0] or doc.image is not token[1] or len(doc.ops) != token[2]:
+                raise CommandError("The active image changed. Request a fresh proposal before applying.")
+            self.bus.validate(document)
+            if len(document["commands"]) > 20 or any(c["op"] not in PHOTO_OPS for c in document["commands"]):
+                raise CommandError("Unsupported photo proposal.")
+            self.bus.execute(document)
+            self.ai_tools.status.setText("Photo fixes applied. Ctrl+Z undoes each edit.")
+        except (CommandError, OSError, ValueError) as error:
+            self.ai_tools.status.setText(str(error))
+
+    def _open_ai_result(self, image) -> None:
+        tab = self._add_tab()
+        self._set_content(tab, "", ImageDocument.from_image(image.copy()))
 
     def _show_ai_box(self) -> None:
         dialog = AICommandDialog(self, self._ai_context(), self.bus.validate)
