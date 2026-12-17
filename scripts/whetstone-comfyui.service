@@ -1,0 +1,18 @@
+[Unit]
+Description=Whetstone local image generation (ComfyUI)
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=forking
+WorkingDirectory=/home/shone/dev/XPC/whetstone
+ExecStart=/usr/bin/python3 /home/shone/dev/XPC/whetstone/scripts/local_image_ai.py start
+ExecStop=/usr/bin/python3 /home/shone/dev/XPC/whetstone/scripts/local_image_ai.py stop
+PIDFile=/home/shone/dev/XPC/whetstone/.local-ai/comfy.pid
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=120
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

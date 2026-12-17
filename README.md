@@ -4,16 +4,27 @@
 
 # Whetstone
 
-A fast, lightweight image viewer and quick editor for Windows and Linux —
-crop, annotate, redact, resize, compress, and export web assets without
-launching a creative suite. The sharpening-stone companion to
-[Inkstone](https://github.com/ShoneAnstey/Inkstone): paint for technical
-workflows, not a creator tool.
+**A fast image viewer that also fixes the image: redact, annotate, crop, resize and compress. Free, local, no account.**
 
-Built for screenshots, website assets, documentation images, logos, and
-receipts. Editing and optimization run locally. Optional AI sends your prompt
-(and, only when explicitly attached in the Image AI panel, image pixels) to the
-server you configure.
+![Whetstone with a billing screenshot: card number and API key blacked out, the total marked with a box and an arrow](images/screenshots/redact.png)
+
+Most of what people do to an image is small: hide a card number before sharing a
+screenshot, point an arrow at something, shrink a photo so it fits in an email.
+Whetstone opens the image instantly and keeps those jobs one key away, without
+launching a creative suite. It is the companion to
+[Inkstone](https://github.com/ShoneAnstey/Inkstone), the PDF reader.
+
+- **Redact for real.** Black out or pixelate a region. The pixels underneath are
+  destroyed, not covered, so nothing can be recovered from the saved file.
+- **Mark up a screenshot in seconds.** Boxes, arrows, text, highlights and
+  freehand, on number keys `1` to `8`.
+- **Make it smaller.** Resize, convert to WebP or JPEG, or ask for "under 500 KB"
+  and compare before and after.
+- **Undo everything.** Every edit is a step you can rewind, all the way back to
+  the original.
+- **Runs on your PC.** Editing and compression are local. AI features are
+  optional and off until you set them up.
+- **Small.** A 40 MB installer for Windows; an AppImage for Linux. Public domain.
 
 ## Download
 
@@ -22,6 +33,16 @@ server you configure.
 | **Windows installer** (fastest startup; Desktop + Start Menu shortcuts, file associations) | [Whetstone-Setup.exe](https://github.com/ShoneAnstey/Whetstone/releases/latest/download/Whetstone-Setup.exe) |
 | **Windows portable** (single file, no install; unpacks itself on every launch, so it starts in seconds rather than instantly) | [Whetstone.exe](https://github.com/ShoneAnstey/Whetstone/releases/latest/download/Whetstone.exe) |
 | **Linux** (portable AppImage) | [Whetstone-x86_64.AppImage](https://github.com/ShoneAnstey/Whetstone/releases/latest/download/Whetstone-x86_64.AppImage) |
+
+The builds are unsigned, so Windows SmartScreen may warn on first launch —
+choose **More info → Run anyway**.
+
+## A viewer first
+
+![Whetstone showing a photo, with the folder's thumbnails below and the navigator at the right](images/screenshots/viewer.png)
+
+Arrow keys step through the folder, the thumbnail strip shows what else is
+there, and the panels on the right can be moved, tabbed or hidden.
 
 ## Features
 
@@ -316,3 +337,45 @@ The running-model API reported 2,001,668,668 bytes for both total model allocati
 and GPU allocation. This does not include every driver/runtime allocation.
 These are single smoke-test observations, not averages or performance promises.
 Other applications and large/dense images can change latency substantially.
+
+## Local generation and restyling (ComfyUI)
+
+Generation and restyling can run on your own graphics card through a
+project-local ComfyUI installation. It is optional, not bundled with the app,
+and not needed for editing or compression.
+
+The helper script expects ComfyUI in `.local-ai/ComfyUI` and its Python
+environment in `.local-ai/comfy-venv`, both inside the Whetstone folder. It
+starts ComfyUI on `127.0.0.1:8188` only, in offline mode, with custom and paid
+partner nodes disabled. From the Whetstone folder on Linux or WSL:
+
+```bash
+python3 scripts/local_image_ai.py start
+python3 scripts/local_image_ai.py status
+python3 scripts/local_image_ai.py stop
+```
+
+In the Image AI panel choose **Restyle image**, keep the ComfyUI URL
+`http://127.0.0.1:8188` and checkpoint `sd_xl_turbo_1.0_fp16.safetensors`,
+check **Send current image** (scroll the settings area if needed), enter the
+prompt, and press Run. Use **Open generated image in new tab** to inspect the
+result.
+
+This basic SDXL Turbo workflow changes the overall appearance; it is not a
+precise screenshot or UI editor and can alter text and layout. Original pixels
+remain in their original tab. Model weights are not bundled with the app or
+committed to Git. SDXL Turbo has its own
+[Stability AI license](https://huggingface.co/stabilityai/sdxl-turbo/blob/main/LICENSE.md).
+
+To start ComfyUI at sign-in on Linux, use
+[scripts/whetstone-comfyui.service](scripts/whetstone-comfyui.service) as a
+systemd user unit. Its paths are those of the author's machine; change them to
+your Whetstone folder first.
+
+Verified on 2026-11-28 with ComfyUI 0.46.0 (commit
+`5f0d863aa0c52425ff27d48747bc45f9ab83c454`), PyTorch 2.14.1+cu130 and RTX 5070:
+first 512 × 512 generation took 16.80 seconds; a 640 × 360 restyle took
+3.19 seconds; a 3840 × 2112 input through Whetstone's existing size limit
+produced a 2048 × 1120 image in 10.19 seconds. These are single smoke-test
+observations, not performance promises. The checkpoint's SHA256 matched the
+publisher's `e869ac7d6942cb327d68d5ed83a40447aadf20e0c3358d98b2cc9e270db0da26`.
