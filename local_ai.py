@@ -5,7 +5,9 @@ import copy
 import io
 import json
 import re
+import socket
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -79,22 +81,64 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise AIError("Server redirected the request. Use its direct URL to control where images are sent.")
 
 
-def request(url, body=None, content_type="application/json"):
+SERVICE_PORTS = {11434: "Ollama", 11435: "Ollama", 8188: "ComfyUI"}
+
+
+def service_name(url):
+    try:
+        port = urllib.parse.urlsplit(url).port
+    except ValueError:
+        port = None
+    return SERVICE_PORTS.get(port, "the AI server")
+
+
+def explain_failure(url, error):
+    """Turn a network error into a sentence that says what to do next."""
+    parts = urllib.parse.urlsplit(url)
+    where, service = parts.netloc, service_name(url)
+    if isinstance(error, urllib.error.HTTPError):
+        detail = ""
+        try:
+            body = json.loads(error.read(65536))
+            detail = body.get("error", "") if isinstance(body, dict) else ""
+            if isinstance(detail, dict):
+                detail = detail.get("message", "")
+        except (OSError, ValueError):
+            pass
+        detail = str(detail)[:300]
+        if detail and "model" in detail.lower() and "not found" in detail.lower():
+            return f"{service} says: {detail}. Pick an installed model, or install one with: ollama pull <model name>"
+        if detail:
+            return f"{service} at {where} refused the request: {detail}"
+        if error.code == 404:
+            return f"{where} answered, but not the way {service} would. Check the address and the backend."
+        return f"{service} at {where} answered with error {error.code}."
+    reason = getattr(error, "reason", error)
+    if isinstance(reason, ConnectionRefusedError):
+        return f"Nothing is listening at {where}. Is {service} running? Start it, then press Check again."
+    if isinstance(reason, socket.gaierror):
+        return f"Cannot find a computer named {parts.hostname}. Check the address."
+    if isinstance(reason, TimeoutError) or "timed out" in str(reason):
+        return f"{service} at {where} did not answer in time. It may still be loading a model; try again."
+    return f"Cannot reach {service} at {where}: {reason}"
+
+
+def request(url, body=None, content_type="application/json", timeout=120):
     data = json.dumps(body).encode() if isinstance(body, dict) else body
     headers = {"Content-Type": content_type} if data is not None else {}
     req = urllib.request.Request(url, data=data, headers=headers)
     try:
-        with urllib.request.build_opener(NoRedirect).open(req, timeout=120) as response:
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=timeout) as response:
             result = response.read(64 * 1024 * 1024 + 1)
         if len(result) > 64 * 1024 * 1024:
             raise AIError("Server response exceeds 64 MiB.")
         return result
     except (OSError, ValueError) as error:
-        raise AIError(f"Cannot complete request to {urllib.parse.urlsplit(url).netloc}: {error}") from error
+        raise AIError(explain_failure(url, error)) from error
 
 
-def json_request(url, body=None):
-    result = json.loads(request(url, body))
+def json_request(url, body=None, timeout=120):
+    result = json.loads(request(url, body, timeout=timeout))
     if not isinstance(result, dict):
         raise AIError("Server returned an unexpected response.")
     if result.get("error"):
@@ -112,12 +156,65 @@ def png_data(image, max_edge=1024):
     return buffer.getvalue()
 
 
-def models(url, backend="ollama"):
+def models(url, backend="ollama", timeout=120):
     path = "/api/tags" if backend == "ollama" else "/models"
-    body = json_request(endpoint(url) + path)
+    body = json_request(endpoint(url) + path, timeout=timeout)
     return [
         m["name" if backend == "ollama" else "id"] for m in body.get("models" if backend == "ollama" else "data", [])
     ]
+
+
+LOCAL_OLLAMA = ("http://127.0.0.1:11434", "http://127.0.0.1:11435")
+PROBE_TIMEOUT = 2
+# Substrings of model names that can read images.
+VISION_HINTS = ("-vl", "vl:", "vision", "llava", "minicpm", "moondream", "pixtral", "gemma3", "bakllava", "internvl")
+
+
+def is_local(url):
+    try:
+        return urllib.parse.urlsplit(url).hostname in ("127.0.0.1", "localhost", "::1")
+    except ValueError:
+        return False
+
+
+def pick_vision_model(names, preferred=""):
+    """Keep the user's model if it is installed; otherwise the first that looks able to read images."""
+    if preferred in names:
+        return preferred
+    for name in names:
+        if any(hint in name.lower() for hint in VISION_HINTS):
+            return name
+    return names[0] if names else ""
+
+
+def discover(url, backend="ollama", comfy_url="http://127.0.0.1:8188"):
+    """Find which AI servers answer. Sends no prompt and no image.
+
+    The configured assistant address is tried first. The usual Ollama
+    addresses on this PC are tried as well, but only when the configured
+    address is itself on this PC: a remote server the user chose is never
+    replaced behind their back.
+    """
+    url = url.strip().rstrip("/")
+    candidates = [(url, backend)] if url else []
+    if not url or is_local(url):
+        candidates += [(local, "ollama") for local in LOCAL_OLLAMA if local != url]
+    assistant, tried = None, []
+    for candidate, kind in candidates:
+        tried.append(urllib.parse.urlsplit(candidate).netloc or candidate)
+        try:
+            found = models(candidate, kind, timeout=PROBE_TIMEOUT)
+        except (AIError, ValueError, KeyError, TypeError):
+            continue
+        assistant = {"url": candidate, "backend": kind, "models": found}
+        break
+    comfy = False
+    try:
+        json_request(endpoint(comfy_url) + "/system_stats", timeout=PROBE_TIMEOUT)
+        comfy = True
+    except (AIError, ValueError):
+        pass
+    return {"assistant": assistant, "tried": tried, "comfy": comfy, "comfy_url": comfy_url.strip().rstrip("/")}
 
 
 def assist(url, model, prompt, image=None, cpu=False, plan=False, backend="ollama"):
@@ -283,7 +380,13 @@ def generate(url, prompt, checkpoint, image=None, template=None, cancel=None):
     submitted = json_request(base + "/prompt", {"prompt": graph, "client_id": uuid.uuid4().hex})
     job = submitted.get("prompt_id")
     if not job:
-        raise AIError("Workflow was rejected: " + str(submitted.get("node_errors", submitted))[:600])
+        problem = str(submitted.get("node_errors", submitted))
+        if "ckpt_name" in problem:
+            raise AIError(
+                f"ComfyUI does not have the checkpoint {checkpoint!r} installed. "
+                "Put it in ComfyUI's models/checkpoints folder, or change it under advanced settings."
+            )
+        raise AIError("Workflow was rejected: " + problem[:600])
     end = time.monotonic() + 600
     while time.monotonic() < end:
         if cancel and cancel.is_set():

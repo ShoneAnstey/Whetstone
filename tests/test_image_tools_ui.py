@@ -130,3 +130,60 @@ def test_background_result_returns_to_gui_thread(app):
     assert receiver.error is None
     assert receiver.result == (42, True)
     assert job is not None
+
+
+def test_addresses_are_folded_away_until_advanced_is_ticked(window):
+    panel = window.ai_tools
+    panel.advanced.setChecked(False)
+    panel.mode.setCurrentIndex(0)
+    assert not panel.form.isRowVisible(panel.url)
+    assert not panel.form.isRowVisible(panel.backend)
+    assert panel.form.isRowVisible(panel.model)
+    panel.attach.setChecked(True)
+    panel.advanced.setChecked(True)
+    assert panel.form.isRowVisible(panel.url)
+    assert not panel.form.isRowVisible(panel.comfy_url)
+    # Unfolding the settings is not a change of server, so consent stays.
+    assert panel.attach.isChecked()
+    panel.mode.setCurrentIndex(2)
+    assert panel.form.isRowVisible(panel.comfy_url)
+    assert not panel.form.isRowVisible(panel.url)
+    panel.mode.setCurrentIndex(0)
+    panel.advanced.setChecked(False)
+
+
+def test_found_server_fills_in_address_and_vision_model(window):
+    panel = window.ai_tools
+    panel.backend.setCurrentIndex(0)
+    panel.mode.setCurrentIndex(0)
+    panel.url.setText("http://127.0.0.1:11434")
+    panel.discovered(
+        {
+            "assistant": {
+                "url": "http://127.0.0.1:11435",
+                "backend": "ollama",
+                "models": ["llama3:8b", "qwen3-vl:2b-instruct-q4_K_M"],
+            },
+            "tried": ["127.0.0.1:11434", "127.0.0.1:11435"],
+            "comfy": False,
+            "comfy_url": "http://127.0.0.1:8188",
+        }
+    )
+    assert panel.url.text() == "http://127.0.0.1:11435"
+    assert panel.model.currentText() == "qwen3-vl:2b-instruct-q4_K_M"
+    assert panel.server_status.text().startswith("Ready: Ollama at 127.0.0.1:11435, 2 models")
+    panel.mode.setCurrentIndex(2)
+    assert "ComfyUI did not answer" in panel.server_status.text()
+    panel.mode.setCurrentIndex(0)
+
+
+def test_nothing_found_says_what_to_do(window):
+    panel = window.ai_tools
+    panel.mode.setCurrentIndex(0)
+    panel.discovered(
+        {"assistant": None, "tried": ["127.0.0.1:11434"], "comfy": True, "comfy_url": panel.comfy_url.text()}
+    )
+    assert "Start Ollama" in panel.server_status.text()
+    panel.mode.setCurrentIndex(2)
+    assert panel.server_status.text().startswith("Ready: ComfyUI")
+    panel.mode.setCurrentIndex(0)

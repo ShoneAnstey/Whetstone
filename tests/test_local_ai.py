@@ -143,3 +143,58 @@ def test_photo_plan_grammar_is_bounded_and_matches_command_schema(monkeypatch):
     assert local_ai.assist("http://localhost:11435", "qwen", "brighten", plan=True) == document
     assert calls[0]["format"] == schema
     assert calls[0]["options"]["temperature"] == 0
+
+
+def test_discover_prefers_configured_address_then_this_pc(monkeypatch):
+    asked = []
+
+    def fake(url, body=None, timeout=120):
+        asked.append((url, timeout))
+        if url == "http://127.0.0.1:11435/api/tags":
+            return {"models": [{"name": "llama3:8b"}, {"name": "qwen3-vl:2b"}]}
+        raise AIError("down")
+
+    monkeypatch.setattr(local_ai, "json_request", fake)
+    found = local_ai.discover("http://127.0.0.1:11434", "ollama")
+    assert found["assistant"]["url"] == "http://127.0.0.1:11435"
+    assert found["assistant"]["models"] == ["llama3:8b", "qwen3-vl:2b"]
+    assert found["comfy"] is False
+    # Probes are short and carry no body.
+    assert all(timeout == local_ai.PROBE_TIMEOUT for _, timeout in asked)
+
+
+def test_discover_never_replaces_a_remote_server(monkeypatch):
+    asked = []
+
+    def fake(url, body=None, timeout=120):
+        asked.append(url)
+        raise AIError("down")
+
+    monkeypatch.setattr(local_ai, "json_request", fake)
+    found = local_ai.discover("http://spark.example:8000/v1", "openai")
+    assert found["assistant"] is None
+    assert asked == ["http://spark.example:8000/v1/models", "http://127.0.0.1:8188/system_stats"]
+
+
+def test_pick_vision_model():
+    assert local_ai.pick_vision_model(["llama3:8b", "llava:7b"]) == "llava:7b"
+    assert local_ai.pick_vision_model(["llama3:8b", "llava:7b"], "llama3:8b") == "llama3:8b"
+    assert local_ai.pick_vision_model(["llama3:8b"]) == "llama3:8b"
+    assert local_ai.pick_vision_model([]) == ""
+
+
+def test_failures_say_what_to_do():
+    import urllib.error
+
+    refused = urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+    message = local_ai.explain_failure("http://127.0.0.1:11434/api/chat", refused)
+    assert message.startswith("Nothing is listening at 127.0.0.1:11434. Is Ollama running?")
+    assert "ComfyUI" in local_ai.explain_failure("http://127.0.0.1:8188/prompt", refused)
+
+    missing = urllib.error.HTTPError(
+        "http://127.0.0.1:11434/api/chat", 404, "Not Found", {}, io.BytesIO(b'{"error":"model \'x\' not found"}')
+    )
+    assert "ollama pull" in local_ai.explain_failure("http://127.0.0.1:11434/api/chat", missing)
+
+    slow = urllib.error.URLError(TimeoutError("timed out"))
+    assert "did not answer in time" in local_ai.explain_failure("http://10.0.0.5:8000/v1/models", slow)

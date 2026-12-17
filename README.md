@@ -221,8 +221,21 @@ that **Save optimized copy** writes.
 ## Image AI panel
 
 Open **AI > Image AI panel** (Ctrl+Shift+Space). This optional dock is separate
-from the existing metadata-only AI command box. It does not install models,
-launch servers, or send requests in the background.
+from the existing metadata-only AI command box. It does not install models or
+launch servers.
+
+When the panel is first opened, and when you press **Check again**, it asks the
+configured assistant address and ComfyUI address whether they are there, and
+lists the installed models. If the assistant address is on this PC and does not
+answer, the two usual Ollama addresses on this PC (ports 11434 and 11435) are
+tried as well; a remote address you entered is never swapped for another. The
+check sends no prompt and no image. The top line then reads **Ready** with what
+was found, or says what to start. A model that can read images is picked for
+you unless your saved model is installed.
+
+Addresses, backend, CPU-only, checkpoint and workflow import are under
+**Show advanced settings**. Errors name the cause and the next step, for
+example "Nothing is listening at 127.0.0.1:11434. Is Ollama running?"
 
 **Ask about image / read text** returns text. **Suggest photo fixes** produces
 a reviewed list of supported photo commands; click Apply to use the normal undo

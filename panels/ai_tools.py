@@ -1,11 +1,16 @@
-"""Optional image AI dock: explicit attachment, reviewed edits, separate generated tabs."""
+"""Optional image AI dock: explicit attachment, reviewed edits, separate generated tabs.
+
+When first shown, the panel looks for Ollama and ComfyUI and picks a model, so
+the usual case needs no settings. Addresses and the rest sit under "advanced".
+"""
 
 import json
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QTimer, Signal, Slot
+from PySide6.QtCore import QSettings, QSignalBlocker, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -39,6 +44,15 @@ class AIToolsPanel(QWidget):
         self.token = None
         self.template = None
         self.cancel = threading.Event()
+        self.found = None
+        self.probing = False
+        self.checked_once = False
+        self.server_status = QLabel("AI servers are checked when this panel opens.")
+        self.server_status.setWordWrap(True)
+        self.recheck = QPushButton("Check again")
+        self.recheck.setToolTip("Look for Ollama and ComfyUI again. Sends no prompt and no image.")
+        self.advanced = QCheckBox("Show advanced settings (addresses, backend, workflow)")
+        self.advanced.setChecked(self.settings.value("local_ai/advanced", False, type=bool))
         self.mode = QComboBox()
         self.mode.addItems(["Ask about image / read text", "Suggest photo fixes", "Generate image", "Restyle image"])
         self.backend = QComboBox()
@@ -83,9 +97,12 @@ class AIToolsPanel(QWidget):
         self.form = form
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.addRow("Task", self.mode)
+        form.addRow("Vision model", self.model)
+        form.addRow(self.attach)
+        form.addRow(self.disclosure)
+        form.addRow(self.advanced)
         form.addRow("Assistant backend", self.backend)
         form.addRow("Assistant URL", self.url)
-        form.addRow("Vision model", self.model)
         form.addRow(self.refresh)
         form.addRow(self.cpu)
         form.addRow("ComfyUI URL", self.comfy_url)
@@ -93,14 +110,16 @@ class AIToolsPanel(QWidget):
         form.addRow(self.workflow)
         form.addRow(self.clear_workflow)
         form.addRow(self.workflow_label)
-        form.addRow(self.attach)
-        form.addRow(self.disclosure)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setMinimumHeight(280)
+        self.scroll = scroll
         self.setMinimumWidth(360)
         scroll.setWidget(self.form_widget)
         layout = QVBoxLayout(self)
+        found_row = QHBoxLayout()
+        found_row.addWidget(self.server_status, 1)
+        found_row.addWidget(self.recheck)
+        layout.addLayout(found_row)
         layout.addWidget(scroll, 2)
         layout.addWidget(self.prompt)
         buttons = QHBoxLayout()
@@ -120,6 +139,8 @@ class AIToolsPanel(QWidget):
         self.workflow.clicked.connect(self.import_workflow)
         self.clear_workflow.clicked.connect(self.reset_workflow)
         self.refresh.clicked.connect(self.list_models)
+        self.recheck.clicked.connect(self.check_servers)
+        self.advanced.toggled.connect(self.advanced_toggled)
         self.run_button.clicked.connect(self.run)
         self.stop_button.clicked.connect(self.stop)
         self.apply_button.clicked.connect(self.apply)
@@ -140,13 +161,23 @@ class AIToolsPanel(QWidget):
 
     def configuration_changed(self, *_):
         self.attach.setChecked(False)
+        self.update_rows()
+        self.update_server_status()
+
+    def advanced_toggled(self, shown):
+        self.settings.setValue("local_ai/advanced", shown)
+        self.update_rows()
+
+    def update_rows(self):
+        """Show the rows for the chosen task; addresses and the like only under advanced."""
         generation = self.mode.currentIndex() >= 2
-        for widget in (self.backend, self.url, self.model, self.refresh):
-            self.form.setRowVisible(widget, not generation)
-        self.form.setRowVisible(self.cpu, not generation)
+        advanced = self.advanced.isChecked()
+        self.form.setRowVisible(self.model, not generation)
+        for widget in (self.backend, self.url, self.refresh, self.cpu):
+            self.form.setRowVisible(widget, advanced and not generation)
         self.cpu.setEnabled(not generation and self.backend.currentData() == "ollama")
         for widget in (self.comfy_url, self.checkpoint, self.workflow, self.clear_workflow, self.workflow_label):
-            self.form.setRowVisible(widget, generation)
+            self.form.setRowVisible(widget, advanced and generation)
         self.checkpoint.setEnabled(generation and self.template is None)
         self.attach.setEnabled(self.mode.currentIndex() != 2)
         if generation:
@@ -157,10 +188,110 @@ class AIToolsPanel(QWidget):
             )
         else:
             self.disclosure.setText(
-                "Only the prompt is sent unless you attach an image (up to 1024 px, "
-                "metadata removed). Use an installed vision model for images. "
-                "For vLLM, CPU/GPU is selected on the server."
+                "Only the prompt is sent unless you tick the box above. Then a copy of the "
+                "image, up to 1024 px with metadata removed, goes to the server too."
             )
+        # Folded, the settings take only the room they need and the answer gets the rest.
+        self.fit_settings()
+
+    def fit_settings(self):
+        always_off, as_needed = Qt.ScrollBarPolicy.ScrollBarAlwaysOff, Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        if self.advanced.isChecked():
+            self.scroll.setVerticalScrollBarPolicy(as_needed)
+            self.scroll.setMinimumHeight(280)
+            self.scroll.setMaximumHeight(16777215)
+            return
+        # Folded, the few rows are shown whole, with no scroll bar. Wrapped
+        # labels make their height depend on the width.
+        self.scroll.setVerticalScrollBarPolicy(always_off)
+        frame = 2 * self.scroll.frameWidth()
+        height = self.form.totalHeightForWidth(max(self.scroll.width() - frame, 300)) + frame + 2
+        self.scroll.setFixedHeight(height)
+
+    def resizeEvent(self, event):  # noqa: N802 - Qt's name
+        super().resizeEvent(event)
+        self.fit_settings()
+
+    # ---- finding the servers ---------------------------------------------------
+
+    def showEvent(self, event):  # noqa: N802 - Qt's name
+        super().showEvent(event)
+        if not self.checked_once:
+            self.checked_once = True
+            self.check_servers()
+
+    def check_servers(self):
+        if self.probing:
+            return
+        self.probing = True
+        self.recheck.setEnabled(False)
+        self.server_status.setText("Looking for AI servers…")
+        url, backend, comfy = self.url.text(), self.backend.currentData(), self.comfy_url.text()
+        self.probe_job = start_job(
+            lambda: local_ai.discover(url, backend, comfy), self.discovered, self.discover_failed
+        )
+
+    @Slot(object)
+    def discovered(self, found):
+        self.probing = False
+        self.recheck.setEnabled(True)
+        self.found = found
+        assistant = found["assistant"]
+        if assistant and not self.busy:
+            if assistant["url"] != self.url.text().strip().rstrip("/"):
+                # Another address on this PC answered; discover() never swaps a remote one.
+                self.backend.setCurrentIndex(self.backend.findData(assistant["backend"]))
+                self.url.setText(assistant["url"])
+            before = self.model.currentText()
+            chosen = local_ai.pick_vision_model(assistant["models"], before)
+            with QSignalBlocker(self.model):
+                self.model.clear()
+                self.model.addItems(assistant["models"])
+                self.model.setCurrentText(chosen or before)
+            if (chosen or before) != before:
+                self.configuration_changed()
+        self.update_server_status()
+
+    @Slot(str)
+    def discover_failed(self, message):
+        self.probing = False
+        self.recheck.setEnabled(True)
+        self.server_status.setText(message)
+
+    def update_server_status(self):
+        if self.found is None or self.probing:
+            return
+        generation = self.mode.currentIndex() >= 2
+        if generation:
+            where = urllib.parse.urlsplit(self.found["comfy_url"]).netloc
+            if self.found["comfy"] and self.found["comfy_url"] == self.comfy_url.text().strip().rstrip("/"):
+                text = f"Ready: ComfyUI at {where}."
+            else:
+                text = (
+                    f"ComfyUI did not answer at {where}. Pictures need it; the other tasks do not. "
+                    "Start ComfyUI, then press Check again."
+                )
+        else:
+            assistant = self.found["assistant"]
+            if assistant and assistant["url"] == self.url.text().strip().rstrip("/"):
+                name = "Ollama" if assistant["backend"] == "ollama" else "Server"
+                where = urllib.parse.urlsplit(assistant["url"]).netloc
+                count = len(assistant["models"])
+                if count:
+                    text = f"Ready: {name} at {where}, {count} model{'s' if count != 1 else ''} installed."
+                else:
+                    text = (
+                        f"{name} at {where} is running but has no models. "
+                        "Install one, for example: ollama pull qwen3-vl:2b-instruct"
+                    )
+            elif assistant:
+                text = "The address changed. Press Check again."
+            else:
+                text = (
+                    "No AI server answered (tried " + ", ".join(self.found["tried"]) + "). "
+                    "Start Ollama, then press Check again, or enter another address under advanced settings."
+                )
+        self.server_status.setText(text)
 
     def import_workflow(self):
         path, _ = QFileDialog.getOpenFileName(self, "Import trusted ComfyUI API workflow", "", "JSON (*.json)")
