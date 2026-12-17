@@ -100,15 +100,17 @@ thumbnail.
 
 **Command palette** — Ctrl+K, type what you want, Enter.
 
-**AI command box** — Ctrl+Space, describe the chore in English: *"make this
-1200 wide and export under 500 KB as webp"*, *"favicon set from this logo"*,
-*"rotate it and crop to a square"*. The AI translates your request into the
-same commands the menus use; you see the plan (and where it will act, drawn
-on the image) before anything runs, and it's all undoable. Works with
-Anthropic, OpenAI, or any OpenAI-compatible endpoint — including a local
-Ollama, so it can be 100% offline. Your API key lives in the OS keychain.
-Only your text and the image's metadata are sent — never the pixels. Plans
-that touch files on disk get an extra confirmation. AI is entirely optional;
+**AI edits** — Ctrl+Space opens the Image AI panel on **Edit, resize or
+export**. Describe the chore in English: *"make this 1200 wide and export
+under 500 KB as webp"*, *"favicon set from this logo"*, *"rotate it and crop to
+a square"*. The AI translates your request into the same commands the menus
+use; you see the steps (and where they will act, drawn on the image) before
+anything runs, and it's all undoable. With no setup it uses the Ollama the
+panel found on this PC, so it can be 100% offline; add an Anthropic or OpenAI
+key in **AI > AI settings** to use those instead (the key lives in the OS
+keychain, and **Test** checks it without sending a prompt). Only your text and
+the image's name, size and folder are sent — never the pixels. Plans that
+touch files on disk get an extra confirmation. AI is entirely optional;
 everything works without it.
 
 ## Keyboard shortcuts
@@ -132,7 +134,7 @@ everything works without it.
 | Ctrl+S / Ctrl+Shift+S / Ctrl+E | Save edited copy / Save As / Export |
 | Ctrl+C / Ctrl+V | Copy image / paste as new image (Ctrl+Shift+V pastes onto the current one) |
 | Ctrl+K | Command palette |
-| Ctrl+Space | AI command box |
+| Ctrl+Space | AI edit request (Image AI panel) |
 | Ctrl+Shift+Space | Image AI panel |
 | Ctrl+Shift+E | Optimize image with preview |
 
@@ -220,9 +222,21 @@ that **Save optimized copy** writes.
 
 ## Image AI panel
 
-Open **AI > Image AI panel** (Ctrl+Shift+Space). This optional dock is separate
-from the existing metadata-only AI command box. It does not install models or
-launch servers.
+Open **AI > Image AI panel** (Ctrl+Shift+Space). This optional dock holds every
+AI task: questions about the image, photo fixes, edit/resize/export requests,
+and picture generation. It never starts servers, and downloads a model only
+when you press **Download** in **Set up AI**.
+
+**Set up AI** (also in the AI menu) offers two routes: Ollama on this PC
+(a button to its download page, then a button that downloads a recommended
+vision model with a progress bar; stopping resumes later), or a cloud key for
+edit requests.
+
+One-click buttons above the prompt — **Read the text**, **Describe**,
+**Suggest fixes** and **Find private info** — fill in the request and run it on
+the current image. When the server is on this PC they tick **Send current
+image** for you; for a server elsewhere they ask you to tick it first.
+Ctrl+Enter runs whatever is in the prompt box.
 
 When the panel is first opened, and when you press **Check again**, it asks the
 configured assistant address and ComfyUI address whether they are there, and

@@ -27,14 +27,32 @@ from commands import SCHEMA_PATH, CommandError
 KEYRING_SERVICE = "Whetstone"
 
 PROVIDERS = {
-    "anthropic": {"label": "Anthropic", "default_model": "claude-opus-4-8", "base_url": "https://api.anthropic.com"},
+    "anthropic": {"label": "Anthropic", "default_model": "claude-opus-5-5", "base_url": "https://api.anthropic.com"},
     "openai": {"label": "OpenAI", "default_model": "gpt-4o", "base_url": "https://api.openai.com/v1"},
+    "ollama": {
+        "label": "Ollama (local, no key)",
+        "default_model": "",
+        "base_url": "http://127.0.0.1:11434",
+    },
     "custom": {
         "label": "OpenAI-compatible (e.g. local Ollama)",
         "default_model": "",
         "base_url": "http://localhost:11434/v1",
     },
 }
+
+# Models that take the server-side refusal fallback ("fallbacks": "default").
+ANTHROPIC_FALLBACK_MODELS = frozenset(
+    {"claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"}
+)
+ANTHROPIC_FALLBACK_BETA = "server-side-fallback-2026-07-01"
+ANTHROPIC_VERSION = "2023-06-01"
+# Current Claude models think before answering and that counts against
+# max_tokens, so leave room for the JSON after it.
+MAX_TOKENS = 16000
+# The instructions embed the command schema (about 7,000 tokens), more than
+# Ollama's default context window holds, so local requests ask for this much.
+OLLAMA_CONTEXT = 16384
 
 # Ops the model may propose but the app must never auto-apply from an AI plan
 # without its own explicit confirmation step.
@@ -163,14 +181,16 @@ class AIProvider:
         validate: Callable[[dict[str, Any]], None],
     ) -> dict[str, Any]:
         """Natural language -> validated command document, with one repair retry."""
-        messages = [{"role": "user", "content": user_prompt(request, context)}]
-        reply = self._complete(messages)
+        messages: list[dict[str, Any]] = [{"role": "user", "content": user_prompt(request, context)}]
+        reply, turn = self._complete(messages)
         try:
             document = extract_document(reply)
             validate(document)
             return document
         except (AIError, CommandError) as error:
-            messages.append({"role": "assistant", "content": reply})
+            # The reply goes back exactly as received: current Claude models
+            # check that earlier turns, thinking included, are unchanged.
+            messages.append(turn)
             messages.append(
                 {
                     "role": "user",
@@ -180,37 +200,68 @@ class AIProvider:
                     ),
                 }
             )
-            reply = self._complete(messages)
+            reply, _turn = self._complete(messages)
             document = extract_document(reply)
             validate(document)
             return document
 
-    def _complete(self, messages: list[dict[str, str]]) -> str:
+    def _complete(self, messages: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
+        """Return the reply text and the assistant turn to append for a follow-up."""
         if self.config.provider == "anthropic":
             return self._complete_anthropic(messages)
+        if self.config.provider == "ollama":
+            return self._complete_ollama(messages)
         return self._complete_openai(messages)
 
-    def _complete_anthropic(self, messages: list[dict[str, str]]) -> str:
-        if not self.config.api_key:
-            raise AIError("no API key configured — set one in AI settings")
+    def _complete_ollama(self, messages: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
+        model = self.config.resolved_model()
+        if not model:
+            raise AIError("no model chosen — pick an installed Ollama model")
         body = self._transport(
-            f"{self.config.resolved_base_url()}/v1/messages",
-            {"x-api-key": self.config.api_key, "anthropic-version": "2023-06-01"},
+            f"{self.config.resolved_base_url()}/api/chat",
+            {},
             {
-                "model": self.config.resolved_model(),
-                "max_tokens": 4096,
-                "system": system_prompt(),
-                "messages": messages,
+                "model": model,
+                "messages": [{"role": "system", "content": system_prompt()}, *messages],
+                "stream": False,
+                "format": "json",
+                "options": {"num_ctx": OLLAMA_CONTEXT, "num_predict": 2048, "temperature": 0},
+                "keep_alive": "2m",
             },
         )
-        if body.get("stop_reason") == "refusal":
-            raise AIError("the model declined this request")
-        text = "".join(block.get("text", "") for block in body.get("content", []) if block.get("type") == "text")
+        text = (body.get("message") or {}).get("content", "")
         if not text:
             raise AIError("the model returned an empty response")
-        return text
+        return text, {"role": "assistant", "content": text}
 
-    def _complete_openai(self, messages: list[dict[str, str]]) -> str:
+    def _complete_anthropic(self, messages: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
+        if not self.config.api_key:
+            raise AIError("no API key configured — set one in AI settings")
+        model = self.config.resolved_model()
+        headers = {"x-api-key": self.config.api_key, "anthropic-version": ANTHROPIC_VERSION}
+        payload: dict[str, Any] = {
+            "model": model,
+            "max_tokens": MAX_TOKENS,
+            "system": system_prompt(),
+            "messages": messages,
+        }
+        if model in ANTHROPIC_FALLBACK_MODELS:
+            # If a safety check declines, the server retries on a suitable
+            # model instead of returning a refusal.
+            headers["anthropic-beta"] = ANTHROPIC_FALLBACK_BETA
+            payload["fallbacks"] = "default"
+        body = self._transport(f"{self.config.resolved_base_url()}/v1/messages", headers, payload)
+        if body.get("stop_reason") == "refusal":
+            raise AIError("the model declined this request")
+        if body.get("stop_reason") == "max_tokens":
+            raise AIError("the model's answer was cut off; try a shorter request")
+        content = body.get("content", [])
+        text = "".join(block.get("text", "") for block in content if block.get("type") == "text")
+        if not text:
+            raise AIError("the model returned an empty response")
+        return text, {"role": "assistant", "content": content}
+
+    def _complete_openai(self, messages: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
         headers = {}
         if self.config.api_key:
             headers["Authorization"] = f"Bearer {self.config.api_key}"
@@ -224,7 +275,7 @@ class AIProvider:
             headers,
             {
                 "model": model,
-                "max_tokens": 4096,
+                "max_tokens": MAX_TOKENS,
                 "messages": [{"role": "system", "content": system_prompt()}, *messages],
             },
         )
@@ -232,7 +283,45 @@ class AIProvider:
         text = (choices[0].get("message") or {}).get("content", "") if choices else ""
         if not text:
             raise AIError("the model returned an empty response")
-        return text
+        return text, {"role": "assistant", "content": text}
+
+
+def _get(url: str, headers: dict[str, str], timeout: int = 15) -> dict[str, Any]:
+    request = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 — https APIs
+            return json.loads(response.read().decode())
+    except urllib.error.HTTPError as error:
+        if error.code in (401, 403):
+            raise AIError("the key was refused; check that it is copied whole and still active") from error
+        raise AIError(f"{error.code} from {url.split('/')[2]}: {error.reason}") from error
+    except urllib.error.URLError as error:
+        raise AIError(f"cannot reach {url.split('/')[2]}: {error.reason}") from error
+
+
+def check_connection(config: AIConfig, getter: Callable[..., dict[str, Any]] = _get) -> str:
+    """Check the key and address by listing models. Free: no prompt is sent.
+
+    Returns a one-line result for the settings dialog; raises AIError.
+    """
+    base = config.resolved_base_url()
+    if config.provider == "anthropic":
+        if not config.api_key:
+            raise AIError("enter an API key first")
+        body = getter(f"{base}/v1/models", {"x-api-key": config.api_key, "anthropic-version": ANTHROPIC_VERSION})
+    elif config.provider == "ollama":
+        body = getter(f"{base}/api/tags", {})
+        body = {"data": [{"id": item.get("name", "")} for item in body.get("models", []) if isinstance(item, dict)]}
+    else:
+        if config.provider == "openai" and not config.api_key:
+            raise AIError("enter an API key first")
+        headers = {"Authorization": f"Bearer {config.api_key}"} if config.api_key else {}
+        body = getter(f"{base}/models", headers)
+    ids = [str(item.get("id", "")) for item in body.get("data", []) if isinstance(item, dict)]
+    model = config.resolved_model()
+    if model and ids and model not in ids:
+        return f"Connected, but {model} is not offered here. Pick one of: " + ", ".join(ids[:6])
+    return f"Connected. {len(ids)} models available" + (f"; {model} is ready." if model else ".")
 
 
 # ---- key storage ------------------------------------------------------------

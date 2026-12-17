@@ -198,3 +198,58 @@ def test_failures_say_what_to_do():
 
     slow = urllib.error.URLError(TimeoutError("timed out"))
     assert "did not answer in time" in local_ai.explain_failure("http://10.0.0.5:8000/v1/models", slow)
+
+
+class _Stream(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _fake_opener(monkeypatch, lines, seen):
+    class Opener:
+        def open(self, req, timeout=None):
+            seen.append((req.full_url, json.loads(req.data)))
+            return _Stream(b"\n".join(json.dumps(line).encode() for line in lines))
+
+    monkeypatch.setattr(local_ai.urllib.request, "build_opener", lambda *a: Opener())
+
+
+def test_pull_reports_progress_until_success(monkeypatch):
+    seen, reports = [], []
+    lines = [
+        {"status": "pulling manifest"},
+        {"status": "pulling abc", "completed": 50, "total": 100},
+        {"status": "pulling abc", "completed": 100, "total": 100},
+        {"status": "success"},
+    ]
+    _fake_opener(monkeypatch, lines, seen)
+    assert local_ai.pull("http://127.0.0.1:11434", "qwen3-vl:2b-instruct", lambda *r: reports.append(r)) == (
+        "qwen3-vl:2b-instruct"
+    )
+    assert seen == [("http://127.0.0.1:11434/api/pull", {"model": "qwen3-vl:2b-instruct", "stream": True})]
+    assert reports[1] == ("pulling abc", 50, 100) and reports[-1][0] == "success"
+
+
+def test_pull_stops_on_error_cancel_or_cloud_tag(monkeypatch):
+    _fake_opener(monkeypatch, [{"error": "file does not exist"}], [])
+    with pytest.raises(AIError, match="could not download"):
+        local_ai.pull("http://127.0.0.1:11434", "nope", lambda *r: None)
+    stop = threading.Event()
+    stop.set()
+    _fake_opener(monkeypatch, [{"status": "pulling"}], [])
+    with pytest.raises(AIError, match="stopped"):
+        local_ai.pull("http://127.0.0.1:11434", "m", lambda *r: None, stop)
+    with pytest.raises(AIError, match="your own computer"):
+        local_ai.pull("http://127.0.0.1:11434", "gpt-oss:120b-cloud", lambda *r: None)
+
+
+def test_cloud_model_names():
+    for name in ("gpt-oss:120b-cloud", "qwen3-coder:480b-cloud", "deepseek:cloud", "X:CLOUD"):
+        assert local_ai.is_cloud_model(name)
+    for name in ("qwen3-vl:2b-instruct", "cloudy-model:latest", "gemma3:12b", "llava"):
+        assert not local_ai.is_cloud_model(name)
+    with pytest.raises(AIError, match="Cloud"):
+        local_ai.assist("http://localhost:11434", "gpt-oss:120b-cloud", "hi")

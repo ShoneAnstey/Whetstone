@@ -39,14 +39,14 @@ from PySide6.QtWidgets import (
 import ai
 import export as export_mod
 import icons
-from ai_box import AICommandDialog, AISettingsDialog
+from ai_box import AISettingsDialog
 from canvas import ImageTab
 from commands import CommandBus, CommandError, wrap
 from dialogs import AdjustDialog, ExportDialog, NewImageDialog, ResizeCanvasDialog, ResizeImageDialog
 from document import ImageDocument
 from optimizer_dialog import OptimizerDialog
 from palette import CommandPalette
-from panels.ai_tools import AIToolsPanel
+from panels.ai_tools import COMMANDS, AIToolsPanel
 from local_ai import PHOTO_OPS
 from panels.history import HistoryPanel
 from panels.info import InfoPanel, human_size
@@ -378,8 +378,11 @@ class MainWindow(QMainWindow):
         self._action(view_menu, "Command &palette…", "Ctrl+K", self._show_palette)
 
         ai_menu = self.menuBar().addMenu("A&I")
-        std["ai"] = self._action(ai_menu, "AI &command…", "Ctrl+Space", self._show_ai_box, icon="sparkle")
+        std["ai"] = self._action(
+            ai_menu, "AI &command…", "Ctrl+Space", lambda: self._show_ai_panel(COMMANDS), icon="sparkle"
+        )
         self._action(ai_menu, "Image AI panel", "Ctrl+Shift+Space", self._show_ai_panel)
+        self._action(ai_menu, "Set &up AI…", None, lambda: self.ai_tools.open_setup())
         self._action(ai_menu, "AI &settings…", None, lambda: AISettingsDialog(self).exec())
 
     def _build_standard_toolbar(self) -> None:
@@ -485,9 +488,13 @@ class MainWindow(QMainWindow):
         self._thumb_dock = self._add_dock(
             "thumbstrip", "Thumbnails", self.thumb_panel, Qt.DockWidgetArea.BottomDockWidgetArea, "F9"
         )
-        self.ai_tools = AIToolsPanel(self._ai_snapshot, self.bus.validate)
+        self.ai_tools = AIToolsPanel(
+            self._ai_snapshot, self.bus.validate, self._ai_context, lambda: AISettingsDialog(self).exec()
+        )
         self.ai_tools.plan_requested.connect(self._apply_local_ai_plan)
         self.ai_tools.image_requested.connect(self._open_ai_result)
+        self.ai_tools.command_requested.connect(self._apply_ai_command)
+        self.ai_tools.proposal_changed.connect(self._show_ai_proposal)
         self._ai_dock = self._add_dock("image_ai", "Image AI", self.ai_tools, right)
         self.tabifyDockWidget(self._materials_dock, self._ai_dock)
         self._ai_dock.hide()
@@ -1030,7 +1037,9 @@ class MainWindow(QMainWindow):
                 pass
         return context
 
-    def _show_ai_panel(self) -> None:
+    def _show_ai_panel(self, task: int | None = None) -> None:
+        if isinstance(task, int) and not isinstance(task, bool):
+            self.ai_tools.set_task(task)
         self._ai_dock.show()
         self._ai_dock.raise_()
         self.resizeDocks([self._ai_dock], [430], Qt.Orientation.Horizontal)
@@ -1060,17 +1069,28 @@ class MainWindow(QMainWindow):
         tab = self._add_tab()
         self._set_content(tab, "", ImageDocument.from_image(image.copy()))
 
-    def _show_ai_box(self) -> None:
-        dialog = AICommandDialog(self, self._ai_context(), self.bus.validate)
+    def _show_ai_proposal(self, document) -> None:
+        """Outline the regions an edit proposal would touch, or clear the outline."""
         tab = self._current()
-        if tab is not None:
-            dialog.proposal_ready.connect(lambda doc: tab.view.show_proposal_rects(ai.proposal_rects(doc)))
-        accepted = dialog.exec() == AICommandDialog.DialogCode.Accepted
-        if tab is not None:
-            tab.view.clear_proposal()
-        if not accepted or not dialog.document:
+        if tab is None:
             return
-        commands = dialog.document.get("commands", [])
+        if document:
+            tab.view.show_proposal_rects(ai.proposal_rects(document))
+        else:
+            tab.view.clear_proposal()
+
+    def _apply_ai_command(self, document, token) -> None:
+        """Run an edit proposal from the AI panel, after the same checks as before."""
+        panel = self.ai_tools
+        if token is not None:
+            try:
+                doc = self._require_doc()
+            except CommandError:
+                doc = None
+            if doc is not token[0] or doc.image is not token[1] or len(doc.ops) != token[2]:
+                panel.status.setText("The active image changed. Ask again for a fresh proposal.")
+                return
+        commands = document.get("commands", [])
         risky = sorted({c["op"] for c in commands if c["op"] in ai.RISKY_OPS})
         if risky:
             answer = QMessageBox.warning(
@@ -1080,14 +1100,19 @@ class MainWindow(QMainWindow):
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             )
             if answer != QMessageBox.StandardButton.Yes:
+                panel.status.setText("Not applied.")
                 return
         try:
-            self.bus.execute(dialog.document)
-            self.statusBar().showMessage(f"Applied {len(commands)} AI command(s) — Ctrl+Z to undo", 6000)
+            self.bus.execute(document)
         except CommandError as error:
-            self.statusBar().showMessage(str(error), 6000)
+            panel.status.setText(str(error))
+            return
         except OSError as error:
-            self.statusBar().showMessage(f"File error: {error}", 6000)
+            panel.status.setText(f"File error: {error}")
+            return
+        message = f"Applied {len(commands)} step(s). Ctrl+Z undoes them."
+        panel.status.setText(message)
+        self.statusBar().showMessage(message, 6000)
 
     # ---- panel sync ----------------------------------------------------------------
 

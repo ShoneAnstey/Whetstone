@@ -1,17 +1,12 @@
-"""AI command box and settings dialog (the Qt half of the AI layer).
+"""AI settings dialog and stored provider configuration.
 
-The box collects a natural-language request, runs the provider call on a
-worker thread, and shows the proposed plan in plain English. Nothing executes
-until the user clicks Apply — the caller receives the validated command
-document and pushes it through the same CommandBus as every menu action.
+Edit, resize and export requests are typed into the Image AI panel
+(panels/ai_tools.py); this module holds the provider, model and key they use.
 """
 
 from __future__ import annotations
 
-import threading
-from typing import Any, Callable
-
-from PySide6.QtCore import QObject, QSettings, Qt, Signal
+from PySide6.QtCore import QSettings, Slot
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -20,13 +15,12 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QListWidget,
     QPushButton,
-    QVBoxLayout,
 )
 
 import ai
 import theme
+from jobs import start_job
 
 SETTINGS_ORG = "XPC"
 SETTINGS_APP = "Whetstone"
@@ -76,6 +70,15 @@ class AISettingsDialog(QDialog):
         form.addRow("Model", self.model)
         form.addRow("Base URL", self.base_url)
         form.addRow("API key", self.api_key)
+        self.test = QPushButton("Test")
+        self.test.setToolTip("Checks the key and address by listing models. Sends no prompt; costs nothing.")
+        self.test.clicked.connect(self._test)
+        self.test_result = QLabel("")
+        self.test_result.setWordWrap(True)
+        test_row = QHBoxLayout()
+        test_row.addWidget(self.test)
+        test_row.addWidget(self.test_result, 1)
+        form.addRow(test_row)
         form.addRow(self.note)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self._save)
@@ -92,12 +95,46 @@ class AISettingsDialog(QDialog):
         info = ai.PROVIDERS[provider]
         self.model.setPlaceholderText(info["default_model"] or "model name (required)")
         self.base_url.setPlaceholderText(info["base_url"])
-        self.base_url.setEnabled(provider == "custom")
+        self.base_url.setEnabled(provider in ("custom", "ollama"))
         self.api_key.setPlaceholderText("(unchanged)" if self._stored_key(provider) else "")
-        if provider == "custom":
-            self.note.setText("Local endpoints (Ollama, vLLM) usually need no API key — leave it blank.")
+        self.api_key.setEnabled(provider != "ollama")
+        if provider == "ollama":
+            self.note.setText("Ollama needs no key. Enter the name of an installed model.")
+        elif provider == "custom":
+            self.note.setText("Local endpoints (vLLM and similar) usually need no API key — leave it blank.")
         else:
             self.note.setText("")
+
+    def _current_config(self) -> ai.AIConfig:
+        """What the fields say now; a blank key field means the stored key."""
+        provider = self.provider.currentData()
+        settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
+        key = self.api_key.text().strip() or ai.load_api_key(provider) or str(settings.value(f"ai/key_{provider}", ""))
+        return ai.AIConfig(
+            provider=provider,
+            model=self.model.text().strip(),
+            base_url=self.base_url.text().strip(),
+            api_key=key,
+        )
+
+    def _test(self) -> None:
+        config = self._current_config()
+        self.test.setEnabled(False)
+        self.test_result.setStyleSheet("")
+        self.test_result.setText("Testing…")
+        self._job = start_job(lambda: ai.check_connection(config), self._tested, self._test_failed)
+
+    @Slot(object)
+    def _tested(self, message: str) -> None:
+        self.test.setEnabled(True)
+        self.test_result.setStyleSheet("")
+        self.test_result.setText(message)
+
+    @Slot(str)
+    def _test_failed(self, message: str) -> None:
+        self.test.setEnabled(True)
+        self.test_result.setStyleSheet(f"color: {theme.DANGER};")
+        self.test_result.setText(message[:1].upper() + message[1:])
 
     def _save(self) -> None:
         settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
@@ -115,97 +152,3 @@ class AISettingsDialog(QDialog):
                 settings.setValue(f"ai/key_{provider}", key)
                 self.note.setText("No OS keychain found — key stored in the local settings file instead.")
         self.accept()
-
-
-class _Worker(QObject):
-    finished = Signal(dict)
-    failed = Signal(str)
-
-    def run(self, provider: ai.AIProvider, request: str, context: dict, validate: Callable) -> None:
-        def work() -> None:
-            try:
-                self.finished.emit(provider.translate(request, context, validate))
-            except Exception as error:
-                self.failed.emit(str(error))
-
-        threading.Thread(target=work, daemon=True).start()
-
-
-class AICommandDialog(QDialog):
-    """Type a request, see the proposed plan, apply it (or don't)."""
-
-    proposal_ready = Signal(dict)  # forwarded so the caller can draw overlays
-
-    def __init__(self, parent, context: dict[str, Any], validate: Callable[[dict], None]) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("AI command")
-        self.setMinimumWidth(560)
-        self._context = context
-        self._validate = validate
-        self.document: dict | None = None
-
-        self.request = QLineEdit()
-        self.request.setPlaceholderText('e.g. "make this 1200 wide and export under 500 KB as webp"')
-        self.ask = QPushButton("Ask")
-        self.ask.setDefault(True)
-        self.ask.clicked.connect(self._ask)
-        self.request.returnPressed.connect(self._ask)
-        row = QHBoxLayout()
-        row.addWidget(self.request)
-        row.addWidget(self.ask)
-
-        self.status = QLabel("Your text and image metadata are sent to the configured AI provider — never the pixels.")
-        self.status.setWordWrap(True)
-        self.plan = QListWidget()
-        self.plan.setSelectionMode(QListWidget.SelectionMode.NoSelection)
-
-        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Apply | QDialogButtonBox.StandardButton.Cancel)
-        self.buttons.button(QDialogButtonBox.StandardButton.Apply).setEnabled(False)
-        self.buttons.button(QDialogButtonBox.StandardButton.Apply).clicked.connect(self.accept)
-        self.buttons.rejected.connect(self.reject)
-
-        layout = QVBoxLayout(self)
-        layout.addLayout(row)
-        layout.addWidget(self.status)
-        layout.addWidget(self.plan)
-        layout.addWidget(self.buttons)
-
-        self._worker = _Worker()
-        self._worker.finished.connect(self._proposal, Qt.ConnectionType.QueuedConnection)
-        self._worker.failed.connect(self._error, Qt.ConnectionType.QueuedConnection)
-
-    def _ask(self) -> None:
-        request = self.request.text().strip()
-        if not request:
-            return
-        config = load_ai_config()
-        self.ask.setEnabled(False)
-        self.plan.clear()
-        self.buttons.button(QDialogButtonBox.StandardButton.Apply).setEnabled(False)
-        self.status.setText(f"Asking {ai.PROVIDERS[config.provider]['label']} ({config.resolved_model()})…")
-        self._worker.run(ai.AIProvider(config), request, self._context, self._validate)
-
-    def _proposal(self, document: dict) -> None:
-        self.ask.setEnabled(True)
-        self.document = document
-        commands = document.get("commands", [])
-        if not commands:
-            self.status.setText(
-                "The model proposed no commands — it may need to see the image, or the request is out of scope."
-            )
-            return
-        self.plan.clear()
-        for index, command in enumerate(commands, 1):
-            self.plan.addItem(f"{index}. {ai.describe_command(command)}")
-        risky = [c["op"] for c in commands if c["op"] in ai.RISKY_OPS]
-        self.status.setText(
-            "⚠ This plan touches files on disk — review carefully before applying."
-            if risky
-            else "Review the plan, then Apply. Everything is undoable."
-        )
-        self.buttons.button(QDialogButtonBox.StandardButton.Apply).setEnabled(True)
-        self.proposal_ready.emit(document)
-
-    def _error(self, message: str) -> None:
-        self.ask.setEnabled(True)
-        self.status.setText(f"Error: {message}")

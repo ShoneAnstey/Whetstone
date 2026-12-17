@@ -183,7 +183,92 @@ def test_nothing_found_says_what_to_do(window):
     panel.discovered(
         {"assistant": None, "tried": ["127.0.0.1:11434"], "comfy": True, "comfy_url": panel.comfy_url.text()}
     )
-    assert "Start Ollama" in panel.server_status.text()
+    assert "Set up AI" in panel.server_status.text()
     panel.mode.setCurrentIndex(2)
     assert panel.server_status.text().startswith("Ready: ComfyUI")
     panel.mode.setCurrentIndex(0)
+
+
+def test_ctrl_space_opens_the_panel_on_the_edit_task(window):
+    from panels.ai_tools import COMMANDS
+
+    window._show_ai_panel(COMMANDS)
+    panel = window.ai_tools
+    assert panel.task() == COMMANDS
+    # Edit requests never send pixels, so the image tick box is not offered.
+    assert not panel.form.isRowVisible(panel.attach)
+    assert "never its pixels" in panel.disclosure.text()
+    panel.set_task(0)
+
+
+def test_edit_requests_use_the_found_server_when_no_key_is_set(window, monkeypatch):
+    import ai
+    import panels.ai_tools as tools
+
+    monkeypatch.setattr(tools, "load_ai_config", lambda: ai.AIConfig(provider="anthropic"))
+    panel = window.ai_tools
+    panel.backend.setCurrentIndex(0)
+    panel.url.setText("http://127.0.0.1:11434")
+    panel.model.setCurrentText("gemma3:12b")
+    config, where = panel.command_route()
+    assert (config.provider, config.base_url, config.model) == ("ollama", "http://127.0.0.1:11434", "gemma3:12b")
+    assert "Ollama at 127.0.0.1:11434" in where
+
+    keyed = ai.AIConfig(provider="anthropic", api_key="k")
+    monkeypatch.setattr(tools, "load_ai_config", lambda: keyed)
+    config, where = panel.command_route()
+    assert config is keyed and "Anthropic (claude-opus-5-5)" in where
+
+
+def test_edit_proposal_is_outlined_reviewed_and_undoable(window, monkeypatch):
+    import ai
+    import panels.ai_tools as tools
+
+    monkeypatch.setattr(tools, "load_ai_config", lambda: ai.AIConfig(provider="anthropic", api_key="k"))
+    proposal = wrap({"op": "grayscale"})
+    seen = []
+    monkeypatch.setattr(
+        ai.AIProvider, "translate", lambda self, request, context, validate: seen.append(context) or proposal
+    )
+    started = []
+    monkeypatch.setattr(tools, "start_job", lambda work, ok, bad: started.append((work, ok)))
+    panel = window.ai_tools
+    panel.set_task(tools.COMMANDS)
+    panel.prompt.setPlainText("make it black and white")
+    panel.run()
+    work, ok = started[-1]
+    ok(work())
+    assert seen[0]["width"] == 20 and seen[0]["height"] == 10  # metadata only
+    assert "1. " in panel.output.toPlainText() and panel.apply_button.isEnabled()
+    panel.apply()
+    assert len(window._require_doc().ops) == 1
+    assert "Ctrl+Z" in panel.status.text()
+    window.bus.execute(wrap({"op": "undo"}))
+    panel.set_task(0)
+
+
+def test_stale_edit_proposal_is_refused(window):
+    _, token = window._ai_snapshot()
+    window.bus.execute(wrap({"op": "invert"}))
+    window._apply_ai_command(wrap({"op": "grayscale"}), token)
+    assert len(window._require_doc().ops) == 1
+    assert "changed" in window.ai_tools.status.text()
+
+
+def test_quick_buttons_send_the_image_only_to_this_pc(window, monkeypatch):
+    import panels.ai_tools as tools
+
+    started = []
+    monkeypatch.setattr(tools, "start_job", lambda work, ok, bad: started.append(work))
+    panel = window.ai_tools
+    panel.backend.setCurrentIndex(0)
+    panel.url.setText("http://127.0.0.1:11434")
+    panel.quick(tools.ASK, "Describe this image.")
+    assert panel.attach.isChecked() and len(started) == 1
+    panel.finish()
+
+    panel.url.setText("http://spark.example:11434")
+    panel.quick(tools.ASK, "Describe this image.")
+    assert not panel.attach.isChecked() and len(started) == 1
+    assert "Tick Send current image" in panel.status.text()
+    panel.url.setText("http://127.0.0.1:11434")
