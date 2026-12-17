@@ -50,6 +50,9 @@ ANTHROPIC_VERSION = "2023-06-01"
 # Current Claude models think before answering and that counts against
 # max_tokens, so leave room for the JSON after it.
 MAX_TOKENS = 16000
+# OpenAI-style and local servers answer without hidden thinking; a command
+# document is short. Small local context windows (often 16k) need the room.
+OPENAI_MAX_TOKENS = 4096
 # The instructions embed the command schema (about 7,000 tokens), more than
 # Ollama's default context window holds, so local requests ask for this much.
 OLLAMA_CONTEXT = 16384
@@ -275,7 +278,7 @@ class AIProvider:
             headers,
             {
                 "model": model,
-                "max_tokens": MAX_TOKENS,
+                "max_tokens": OPENAI_MAX_TOKENS,
                 "messages": [{"role": "system", "content": system_prompt()}, *messages],
             },
         )

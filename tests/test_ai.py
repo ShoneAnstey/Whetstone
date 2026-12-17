@@ -92,6 +92,8 @@ def test_openai_payload_shape(validate) -> None:
     assert url == "https://api.openai.com/v1/chat/completions"
     assert headers["Authorization"] == "Bearer sk-test"
     assert payload["messages"][0]["role"] == "system"
+    # Leaves room in a 16k local context for the ~7k-token instructions.
+    assert payload["max_tokens"] == ai.OPENAI_MAX_TOKENS == 4096
 
 
 def test_custom_endpoint_no_key_needed(validate) -> None:
