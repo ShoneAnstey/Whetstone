@@ -40,8 +40,12 @@ def make_invoice(path: str) -> None:
     d.rounded_rectangle((28, 92, 700, 660), 10, fill="#FFFFFF", outline="#E2E5EA")
     d.text((52, 114), "Invoice #20418", font=font(26, True), fill="#111827")
     d.text((52, 152), "Issued 3 March  ·  Due 2 April", font=font(16), fill="#6B7280")
-    rows = [("Cloud server, 4 vCPU", "$48.00"), ("Managed backups", "$12.00"),
-            ("Object storage, 250 GB", "$5.75"), ("Support plan", "$19.00")]
+    rows = [
+        ("Cloud server, 4 vCPU", "$48.00"),
+        ("Managed backups", "$12.00"),
+        ("Object storage, 250 GB", "$5.75"),
+        ("Support plan", "$19.00"),
+    ]
     y = 212
     for name, price in rows:
         d.text((52, y), name, font=font(18), fill="#1F2937")
@@ -114,14 +118,35 @@ def main() -> None:
     window.open_image(photo)
     window.open_image(invoice)
     settle(900)
-    window.bus.execute(wrap(
-        {"op": "redact_region", "rect": {"x": 748, "y": 180, "width": 250, "height": 30}},
-        {"op": "redact_region", "rect": {"x": 748, "y": 250, "width": 220, "height": 30}, "style": "pixelate", "pixel_size": 8},
-        {"op": "redact_region", "rect": {"x": 748, "y": 320, "width": 290, "height": 28}},
-        {"op": "annotate", "shape": {"kind": "rect", "rect": {"x": 572, "y": 418, "width": 116, "height": 50}, "stroke_width": 4}},
-        {"op": "annotate", "shape": {"kind": "arrow", "start": {"x": 470, "y": 520}, "end": {"x": 566, "y": 462}, "width": 4}},
-        {"op": "annotate", "shape": {"kind": "text", "position": {"x": 300, "y": 512}, "text": "Check this total", "font_size": 22}},
-    ))
+    window.bus.execute(
+        wrap(
+            {"op": "redact_region", "rect": {"x": 748, "y": 180, "width": 250, "height": 30}},
+            {
+                "op": "redact_region",
+                "rect": {"x": 748, "y": 250, "width": 220, "height": 30},
+                "style": "pixelate",
+                "pixel_size": 8,
+            },
+            {"op": "redact_region", "rect": {"x": 748, "y": 320, "width": 290, "height": 28}},
+            {
+                "op": "annotate",
+                "shape": {"kind": "rect", "rect": {"x": 572, "y": 418, "width": 116, "height": 50}, "stroke_width": 4},
+            },
+            {
+                "op": "annotate",
+                "shape": {"kind": "arrow", "start": {"x": 470, "y": 520}, "end": {"x": 566, "y": 462}, "width": 4},
+            },
+            {
+                "op": "annotate",
+                "shape": {
+                    "kind": "text",
+                    "position": {"x": 300, "y": 512},
+                    "text": "Check this total",
+                    "font_size": 22,
+                },
+            },
+        )
+    )
     shot(window, "redact.png")
 
     window.tabs.setCurrentIndex(0)
